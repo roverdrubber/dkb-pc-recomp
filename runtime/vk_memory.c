@@ -2807,10 +2807,20 @@ static void mirror_mode(int discrete, uint32_t vendor) {
 #if defined(_WIN32) || defined(__APPLE__)
     shadow_on = sh && *sh && strcmp(sh, "0");
 #else
-    shadow_on = !sh || !*sh || strcmp(sh, "0");
+    // Linux: on by default, except on NVIDIA's proprietary driver. The shadow copies were chosen for amdgpu, where
+    // re-protecting imported memory invalidates the driver's userptr buffer at every submit (docs/building.md). With
+    // NVIDIA's driver the pools are imported as on Windows, and there the shadow sync cost more than the imports: about
+    // half of the submitting thread's replay, on the frame's critical path. A CPU write still clears its page's
+    // protection through the page tables, so the write watch sees it either way. Measurements and the mirror check
+    // (DKB_MEMORY=verify) are in docs/dkb-testing.md, DKB_SHADOW.
+    shadow_on = sh && *sh ? strcmp(sh, "0") != 0 : !vk_caps.nvidia_prop;
 #endif
     if (shadow_on) rt_log("mem: shadow storage: CPU-visible pools are host-visible copies of guest memory, not imports%s",
                           sh && *sh ? " (DKB_SHADOW)" : "");
+#if !defined(_WIN32) && !defined(__APPLE__)
+    else rt_log("mem: no shadow storage: CPU-visible pools are imported (%s)",
+                sh && *sh ? "DKB_SHADOW=0" : "the default on NVIDIA's proprietary driver; DKB_SHADOW=1 turns it on");
+#endif
     // The differential write-back needs shadow_on, so it is decided here. By default on NVIDIA, the one vendor it was
     // measured on; DKB_MIRROR_DIFF=1 or ab turns it on elsewhere, 0 off.
     mirror_diff_mode = vk_mirror_on && !shadow_on ? rt_knob("MIRROR_DIFF", vendor == 0x10de ? "1" : "0") : 0;
