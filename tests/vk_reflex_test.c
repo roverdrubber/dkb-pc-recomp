@@ -26,6 +26,7 @@
 //   acc_reset | accwin N + N lines | accline MODE SECONDS SLEEPS SLEPT_NS CUT
 //                              the accumulator alone: reset, add one window, print its line and counters
 //   stats                      prints the sleep counters and the state
+//   timings_stats              prints how many vkGetLatencyTimingsNV calls came from inside the present and elsewhere
 #include <assert.h>
 #include <stdarg.h>
 #include <stdio.h>
@@ -42,6 +43,10 @@ static VkCtx ctx;
 static int g_reflex, g_report, g_fg;
 static VkResult g_wait_result = VK_SUCCESS;
 static int g_setmode_fail, g_echo, g_off_in_wait, g_no_timings;
+// Where each vkGetLatencyTimingsNV call came from: the present thread (inside the present, where vk_present.c holds the
+// present lock) or anywhere else (the game's thread, the sleep).
+static int g_in_present;
+static unsigned g_timings_present, g_timings_other;
 static uint64_t g_now, g_wait_ns, g_stamp;
 static VkLatencyTimingsFrameReportNV g_win[256];
 static uint32_t g_win_n;
@@ -120,6 +125,8 @@ static int rec_cmp(const void *a, const void *b) {
 static void VKAPI_CALL fake_timings(VkDevice dev, VkSwapchainKHR sc, VkGetLatencyMarkerInfoNV *gi) {
     (void)dev; (void)sc;
     assert(gi->sType == VK_STRUCTURE_TYPE_GET_LATENCY_MARKER_INFO_NV);
+    if (g_in_present) g_timings_present++;
+    else g_timings_other++;
     VkLatencyTimingsFrameReportNV all[64];
     const VkLatencyTimingsFrameReportNV *src = g_win;
     uint32_t n = g_win_n;
@@ -196,6 +203,7 @@ static void game_frame(int presented) {
     uint64_t id = vk_reflex_present_begins();
     out("begins %llu", (unsigned long long)id);
     if (presented) {
+        g_in_present = 1;   // vk_present.c flip_locked: the present thread, with the present lock held
         vk_reflex_submit_ends(id);
         const void *next = vk_reflex_present_id(NULL, id);
         uint64_t rid = 0;
@@ -206,6 +214,7 @@ static void game_frame(int presented) {
             out("present id=%llu", (unsigned long long)rid);
         }
         vk_reflex_presented(rid);
+        g_in_present = 0;
     }
     vk_reflex_sleep();
 }
@@ -272,6 +281,7 @@ int main(void) {
         else if (!strcmp(cmd, "stats"))
             out("stats slept=%llu skipped=%llu waiters=%d tried=%d id=%llu mode=%d", (unsigned long long)R.slept,
                 (unsigned long long)R.skipped, R.waiters, R.tried, (unsigned long long)R.id, R.mode);
+        else if (!strcmp(cmd, "timings_stats")) out("timings present=%u other=%u", g_timings_present, g_timings_other);
         else {
             fprintf(stderr, "unknown command: %s", line);
             return 2;

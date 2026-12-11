@@ -11,6 +11,7 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parents[1]
 WAIT_NS = 100_000_000   # the sleep's wait cap (vk_reflex.c vk_reflex_sleep)
 SEED = 20261211
+FIRST = 31   # game frames for the first read: it is made at the 30th present of a frame with an id, which is frame 31
 
 failures = []
 
@@ -296,21 +297,22 @@ def case_report(h):
     # ends the period (a period names one mode): one line naming Reflex's mode, the sleeps counted, none after.
     first = ids(1, 30)
     clock = ['waitns 1999000'] + window_lines('setwin', first)
-    script = ['report 1', 'reflex 1', 'gen 1'] + clock + ['frame'] * 30
+    script = ['report 1', 'reflex 1', 'gen 1'] + clock + ['frame'] * FIRST
     script += ['advance 2000000000', 'reflex 0'] + ['frame'] * 10 + ['advance 1000000000', 'report 0'] + ['frame'] * 5
     m = Model()
     m.add(first)
     got = [x for x in h.run(script) if x.startswith('report ')]
-    check('R8 mode change and both off inside one period', got, ['report ' + m.line(1, 2.0, 30, 60_000_000, 0)])
+    check('R8 mode change and both off inside one period', got, ['report ' + m.line(1, 2.0, 31, 62_000_000, 0)])
     # R8b: Reflex on and both turned off at once: the line comes from the markers stopping, once.
-    script = ['report 1', 'reflex 1', 'gen 1'] + clock + ['frame'] * 30
+    script = ['report 1', 'reflex 1', 'gen 1'] + clock + ['frame'] * FIRST
     script += ['advance 2000000000', 'reflex 0', 'report 0'] + ['frame'] * 5
     got = [x for x in h.run(script) if x.startswith('report ')]
-    check('R8b both off at once ends the period once', got, ['report ' + m.line(1, 2.0, 30, 60_000_000, 0)])
+    check('R8b both off at once ends the period once', got, ['report ' + m.line(1, 2.0, 31, 62_000_000, 0)])
     # R9: report only: the mode word is off, the sleep is never called, the mode is given again per swapchain.
     second = ids(31, 60)
-    script = ['report 1', 'reflex 0', 'gen 1'] + clock + ['frame'] * 30
-    script += ['gen 2', 'advance 6000000000'] + window_lines('setwin', second) + ['frame'] * 30
+    script = ['report 1', 'reflex 0', 'gen 1'] + clock + ['frame'] * FIRST
+    # (the new swapchain's first frame has no present id, so the 30th present after it is one frame later)
+    script += ['gen 2', 'advance 6000000000'] + window_lines('setwin', second) + ['frame'] * 31
     m = Model()
     m.add(first)
     m.add(second)
@@ -319,7 +321,7 @@ def case_report(h):
     check('R9 report only: off, no sleep, mode given per swapchain', got, want)
     # R9b: the period ends at 5 s of wall time, not before: 4.9 s later no line, 5.0 s later one.
     for gap, lines in ((4_900_000_000, 0), (5_000_000_000, 1)):
-        script = ['report 1', 'reflex 0', 'gen 1'] + clock + ['frame'] * 30
+        script = ['report 1', 'reflex 0', 'gen 1'] + clock + ['frame'] * FIRST
         script += [f'advance {gap}'] + window_lines('setwin', second) + ['frame'] * 30
         got = [x for x in h.run(script) if x.startswith('report ')]
         check(f'R9b a gap of {gap / 1e9:.1f} s between two queries gives {lines} line(s)', [len(got)], [lines])
@@ -341,14 +343,14 @@ def case_report(h):
     got = [x for x in h.run(['reflex 1', 'report 0', 'gen 1', 'echo 1'] + ['frame'] * 200) if x.startswith('timings')]
     check('R11b Reflex without the report: no read', got, [])
     # R12: a release (the device goes) ends the open period with its line.
-    script = ['report 1', 'reflex 0', 'gen 1'] + clock + ['frame'] * 30 + ['advance 1000000000', 'release']
+    script = ['report 1', 'reflex 0', 'gen 1'] + clock + ['frame'] * FIRST + ['advance 1000000000', 'release']
     m = Model()
     m.add(first)
     got = [x for x in h.run(script) if x.startswith('report ')]
     check('R12 a release ends the open period', got, ['report ' + m.line(0, 1.0, 0, 0, 0)])
     # R13: the report stopped for a while and started again: the ids it skipped in between are not "missed".
     far = ids(5001, 5030)
-    script = ['report 1', 'reflex 0', 'gen 1'] + clock + ['frame'] * 30 + ['report 0'] + ['frame'] * 5
+    script = ['report 1', 'reflex 0', 'gen 1'] + clock + ['frame'] * FIRST + ['report 0'] + ['frame'] * 5
     script += ['report 1'] + window_lines('setwin', far) + ['frame'] * 30 + ['advance 5000000000', 'report 0', 'frame']
     got = [x for x in h.run(script) if x.startswith('report ')]
     m1, m2 = Model(), Model(5000)
@@ -356,31 +358,38 @@ def case_report(h):
     m2.add(far)
     check('R13 a restart does not count the stopped time as missed', got,
           ['report ' + m1.line(0, 0.0, 0, 0, 0), 'report ' + m2.line(0, 5.0, 0, 0, 0)])
-    # R15: the read: the count first, then at most 64 reports (REPORT_WINDOW), on the 30th frame's markers and then
-    # every 30 frames; Reflex on with the report adds no other driver call to M2's.
+    # R15: the read: the count first, then at most 64 reports (REPORT_WINDOW), in the present of every 30th frame with
+    # an id (frame 31, 61, ...), before that frame's sleep; Reflex on with the report adds no other driver call.
     big = ids(1, 100)
     script = ['report 1', 'reflex 1', 'gen 1'] + window_lines('setwin', big) + ['frame'] * 65
     got = [x for x in h.run(script) if x.startswith(('timings', 'sleep', 'marker SIMULATION_START'))]
     want = []
     for n in range(1, 66):
-        want += [f'sleep sc={sc()}', mk('SIMULATION_START', n)]
-        if n % 30 == 0:
+        if n > 1 and (n - 1) % 30 == 0:
             want += ['timings count', 'timings fill 64']
+        want += [f'sleep sc={sc()}', mk('SIMULATION_START', n)]
     check('R15 a read every 30 frames: the count, then at most 64 reports', got, want)
+    # R17: every vkGetLatencyTimingsNV call is made inside the present (the present thread, the present lock held in
+    # vk_present.c flip_locked), none from the game's thread or the sleep: the swapchain is externally synchronised
+    # against vkAcquireNextImageKHR and vkQueuePresentKHR.
+    for reflex in (0, 1):
+        script = [f'reflex {reflex}', 'report 1', 'gen 1', 'echo 1'] + ['frame'] * 200 + ['timings_stats']
+        check(f'R17 the read is made inside the present (reflex {reflex})', h.run(script)[-1:],
+              ['timings present=12 other=0'])
     # R16: both settings go off during a sleep's wait: the period ends with that frame, not with the next one.
-    script = ['report 1', 'reflex 1', 'gen 1'] + clock + ['frame'] * 30 + ['off_in_wait 1', 'frame']
+    script = ['report 1', 'reflex 1', 'gen 1'] + clock + ['frame'] * FIRST + ['off_in_wait 1', 'frame']
     m = Model()
     m.add(first)
     got = [x for x in h.run(script) if x.startswith('report ')]
     check('R16 settings off during the wait end the period at once', got,
-          ['report ' + m.line(1, 0.0, 31, 31 * 2_000_000, 0)])
+          ['report ' + m.line(1, 0.0, 32, 32 * 2_000_000, 0)])
     # R14: a wait that ends at its cap counts as a sleep cut short; a wait that ends in time does not.
     script = ['report 1', 'reflex 1', 'gen 1', 'waitns 3000000'] + window_lines('setwin', first)
-    script += ['wait T'] + ['frame'] * 10 + ['wait S'] + ['frame'] * 20 + ['advance 6000000000', 'report 0', 'frame']
+    script += ['wait T'] + ['frame'] * 10 + ['wait S'] + ['frame'] * 21 + ['advance 6000000000', 'report 0', 'frame']
     m = Model()
     m.add(first)
     got = [x for x in h.run(script) if x.startswith('report ')]
-    check('R14 sleeps cut short are counted', got, ['report ' + m.line(1, 6.0, 30, 30 * 3_001_000, 10)])
+    check('R14 sleeps cut short are counted', got, ['report ' + m.line(1, 6.0, 31, 31 * 3_001_000, 10)])
 
 
 def main():

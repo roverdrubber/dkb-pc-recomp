@@ -42,12 +42,13 @@
 
 #ifdef VK_NV_low_latency2
 
-// The report: with the report on and markers flowing, every REPORT_QUERY_FRAMES game frames vkGetLatencyTimingsNV is
-// read on the game's thread (vk_reflex_sleep). Assumption: the driver keeps its last 64 frames (probed on driver
-// 595.112.07), so a read every 30 frames overlaps the one before and a frame is seen twice; reflex_acc_add counts each
-// id once and counts a gap (frame numbers the driver did not report) as missed instead of hiding it. Every REPORT_PERIOD_NS a
-// line says what the driver measured, and a period ends earlier at a mode change and when the markers stop.
-#define REPORT_QUERY_FRAMES 30     // frames between two reads
+// The report: with the report on and markers flowing, every REPORT_QUERY_FRAMES presents of a game frame
+// vkGetLatencyTimingsNV is read on the present thread (vk_reflex_presented). Assumption: the driver keeps its last 64
+// frames (probed on driver 595.112.07), so a read every 30 frames overlaps the one before and a frame is seen twice;
+// reflex_acc_add counts each id once and counts a gap (frame numbers the driver did not report) as missed instead of
+// hiding it. Every REPORT_PERIOD_NS a line says what the driver measured, and a period ends earlier at a mode change
+// and when the markers stop.
+#define REPORT_QUERY_FRAMES 30     // game frames presented between two reads
 #define REPORT_WINDOW 64           // the most reports read in one query
 #define REPORT_PERIOD_NS 5000000000ull
 #define REPORT_CAP 4096            // spans kept per period; more are counted as dropped
@@ -256,8 +257,12 @@ static void report_stop(void) {
     R.query_frames = 0;
 }
 
-// With rl held and on(), right after the frame's INPUT_SAMPLE: with the report on, every REPORT_QUERY_FRAMES frames the
-// driver's last frames go into the period, and a period of REPORT_PERIOD_NS or more is closed.
+// With rl held and on(), on the present thread right after a game frame's present (vk_reflex_presented, called from
+// vk_present.c flip_locked with the present lock held): with the report on, every REPORT_QUERY_FRAMES presents the
+// driver's last frames go into the period, and a period of REPORT_PERIOD_NS or more is closed. Assumption: the
+// swapchain is externally synchronised against vkAcquireNextImageKHR and vkQueuePresentKHR (the validation layer's
+// threading check reports it otherwise), so the read runs where the present thread owns the swapchain, never on the
+// game's thread. The lock order is the present lock, then rl; vk_reflex.c takes no other lock while holding rl.
 static void report_tick(void) {
     if (!report_on()) {
         report_stop();
@@ -385,7 +390,10 @@ const void *vk_reflex_present_id(const void *next, uint64_t id) {
 void vk_reflex_presented(uint64_t id) {
     plat_mutex_lock(&rl);
     R.unsent = 0;
-    if (id && on()) mark(VK_LATENCY_MARKER_PRESENT_END_NV, id);
+    if (id && on()) {
+        mark(VK_LATENCY_MARKER_PRESENT_END_NV, id);
+        report_tick();
+    }
     plat_mutex_unlock(&rl);
 }
 
@@ -417,7 +425,7 @@ void vk_reflex_sleep(void) {
         mark(VK_LATENCY_MARKER_SIMULATION_START_NV, R.id);
         mark(VK_LATENCY_MARKER_INPUT_SAMPLE_NV, R.id);
         R.frame_marked = 1;
-        report_tick();
+        if (!report_on()) report_stop();   // the report was turned off (the read itself is on the present thread)
         plat_mutex_unlock(&rl);
         return;
     }
@@ -447,7 +455,7 @@ void vk_reflex_sleep(void) {
         mark(VK_LATENCY_MARKER_SIMULATION_START_NV, R.id);
         mark(VK_LATENCY_MARKER_INPUT_SAMPLE_NV, R.id);
         R.frame_marked = 1;
-        report_tick();
+        if (!report_on()) report_stop();
     }
     plat_mutex_unlock(&rl);
 }
