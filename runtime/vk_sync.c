@@ -674,13 +674,30 @@ static CmdSlot *take_slot(VkCtx *c, uint64_t fence) {
 // (vk_rec.c). A call that takes over 10 ms gets a line, with the wait for the queue lock apart (the first 32, then one
 // every 64): the first submission that references a newly imported or allocated large buffer may pay the driver's
 // residency work for it there (#397).
-VkResult vk_sync_queue_submit(const VkSubmitInfo2 *si, VkFence fence, uint64_t value) {
+// frame: the Reflex frame number the submission's work belongs to (vk_reflex.c vk_reflex_submit_id), 0 none. When it
+// gets an id, the submission goes out as a copy with VkLatencySubmissionPresentIdNV chained in front of its pNext, so
+// the driver books the GPU work to that frame; the check and the queue's order are one thing under the queue lock.
+VkResult vk_sync_queue_submit(const VkSubmitInfo2 *si, VkFence fence, uint64_t value, uint64_t frame) {
     static int32_t slow;
     uint64_t ph = perf_ph_begin_cpu();   // a part submitted from inside the replay (split_impl), DKB_TRACE=perf
     uint64_t t0 = kern_now_ns();
     vk_queue_lock();
     uint64_t t1 = kern_now_ns();
-    VkResult r = vkQueueSubmit2(vk_ctx()->gfx_queue, 1, si, fence);
+    VkResult r;
+    uint64_t id = vk_reflex_submit_id(frame);
+#ifdef VK_NV_low_latency2
+    if (id) {
+        VkLatencySubmissionPresentIdNV tag = {.sType = VK_STRUCTURE_TYPE_LATENCY_SUBMISSION_PRESENT_ID_NV,
+                                              .pNext = si->pNext, .presentID = id};
+        VkSubmitInfo2 tagged = *si;
+        tagged.pNext = &tag;
+        r = vkQueueSubmit2(vk_ctx()->gfx_queue, 1, &tagged, fence);
+    } else
+#endif
+    {
+        (void)id;
+        r = vkQueueSubmit2(vk_ctx()->gfx_queue, 1, si, fence);
+    }
     uint64_t t2 = kern_now_ns();
     vk_queue_unlock();
     perf_ph_end(PERF_PH_SUBMIT, ph);
@@ -769,6 +786,13 @@ void vk_sync_note_merge(VkSyncNote *n, int held_front) {
     free(n);
 }
 
+// The Reflex frame the thread about to call submit_sync (vk_backend.c) gives its parts: set before it, cleared after,
+// so a submission made after it by anything else (the present blit) carries none. Written by the thread that submits
+// (vk_sync_submit_guest runs under the sub_lock) and read by that thread, or copied by it to the recorder (rec_submit).
+static uint64_t latency_frame_now;
+void vk_sync_set_latency_frame(uint64_t frame) { __atomic_store_n(&latency_frame_now, frame, __ATOMIC_RELAXED); }
+static uint64_t latency_frame(void) { return __atomic_load_n(&latency_frame_now, __ATOMIC_RELAXED); }
+
 static void held_none(const char *where) {
     if (held_n) rt_fatal("vk: %s while %d split parts are still held back (vk_sync_split_finish)", where, held_n);
 }
@@ -794,7 +818,8 @@ static VkCommandBuffer split_impl(int wait) {
     // The recorder submits a part it ended while the replay goes on (rec_submit). A part that is waited for below, or
     // that the recorder did not end, is submitted here.
     VkResult r = VK_SUCCESS;
-    if (wait || !by_rec || !rec_submit(pro, cb, cur_fence)) r = vk_sync_queue_submit(&si, prefix, cur_fence);
+    if (wait || !by_rec || !rec_submit(pro, cb, cur_fence, latency_frame()))
+        r = vk_sync_queue_submit(&si, prefix, cur_fence, latency_frame());
     if (r != VK_SUCCESS) {
         vk_device_fault_report(r);
         rt_fatal("vk: vkQueueSubmit2 of a part of value %llu failed (%d)", (unsigned long long)cur_fence, (int)r);
@@ -862,7 +887,7 @@ void vk_sync_split_finish(void (*tail)(VkCommandBuffer cb, void *arg), void *arg
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = pro ? 2 : 1,
                         .pCommandBufferInfos = pro ? cbi : cbi + 1};
     rec_submit_wait();   // a part the recorder still submits comes first
-    VkResult r = vk_sync_queue_submit(&si, VK_NULL_HANDLE, h.fence);
+    VkResult r = vk_sync_queue_submit(&si, VK_NULL_HANDLE, h.fence, latency_frame());
     if (r != VK_SUCCESS) {
         vk_device_fault_report(r);
         rt_fatal("vk: vkQueueSubmit2 of a held-back part of value %llu failed (%d)", (unsigned long long)h.fence, (int)r);
@@ -880,13 +905,13 @@ void vk_sync_split_insert(VkCommandBuffer cb) {
     VkCtx *c = vk_ctx();
     vk_upload_flush(0);
     VkCommandBuffer pro = prologue(c, cur_fence);   // the mirrors the helper was first to use in this submission
-    if (rec_submit(pro, cb, cur_fence)) return;
+    if (rec_submit(pro, cb, cur_fence, latency_frame())) return;
     rec_submit_wait();
     VkCommandBufferSubmitInfo cbi[2] = {{.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = pro},
                                         {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = cb}};
     VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = pro ? 2 : 1,
                         .pCommandBufferInfos = pro ? cbi : cbi + 1};
-    VkResult r = vk_sync_queue_submit(&si, VK_NULL_HANDLE, cur_fence);
+    VkResult r = vk_sync_queue_submit(&si, VK_NULL_HANDLE, cur_fence, latency_frame());
     if (r != VK_SUCCESS) {
         vk_device_fault_report(r);
         rt_fatal("vk: vkQueueSubmit2 of a helper part of value %llu failed (%d)", (unsigned long long)cur_fence, (int)r);
@@ -948,7 +973,7 @@ static uint64_t submit_locked(VkCtx *c, VkSyncRecordFn record, void *context, ui
                         .commandBufferInfoCount = (pro ? 1u : 0u) + (recorded ? 1u : 0u),
                         .pCommandBufferInfos = pro ? cbi : cbi + 1, .signalSemaphoreInfoCount = 1,
                         .pSignalSemaphoreInfos = &sig};
-    VkResult r = vk_sync_queue_submit(&si, VK_NULL_HANDLE, fence);
+    VkResult r = vk_sync_queue_submit(&si, VK_NULL_HANDLE, fence, latency_frame());
     if (r != VK_SUCCESS) {
         vk_device_fault_report(r);
         rt_fatal("vk: vkQueueSubmit2 of value %llu failed (%d)", (unsigned long long)fence, (int)r);

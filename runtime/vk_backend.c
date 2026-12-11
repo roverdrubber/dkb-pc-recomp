@@ -185,6 +185,7 @@ typedef struct {
     int kind, n, has_crop, crop[4];
     uint64_t value, submit_no, at, queued, submitted_ticks;
     uint64_t antilag;   // RI_PRESENT: the frame's Anti-Lag 2 index (vk_antilag_frame)
+    uint64_t latency_frame;   // RI_SUBMIT: the Reflex frame the game thread was making when it handed this over
     uint64_t *h;
     const tex_t *tex;   // RI_RELEASE: a copy the item owns (the game may reuse the object's memory)
                         // RI_WRITE_BACK: at is the guest address, queued the size
@@ -239,11 +240,16 @@ uint64_t gfx_replayed_submits(void) {
 
 static void nowait_flush(void);
 static void nowait_log(uint64_t frame, int total);
-static uint64_t submit_sync(const uint64_t *handles, int n, uint64_t submitted_ticks) {
+// latency_frame: the Reflex frame number of the game frame this submission belongs to (vk_reflex_frame() when the game
+// thread handed it over); its parts are booked to that frame (vk_sync.c vk_sync_queue_submit), and the present blit or
+// anything else submitted after this call carries none.
+static uint64_t submit_sync(const uint64_t *handles, int n, uint64_t submitted_ticks, uint64_t latency_frame) {
     vk_sync_start();
     vk_texture_wb_poll();   // the copies of reads that went on without a wait (read_nowait) whose batches completed
     vk_present_drain();
+    vk_sync_set_latency_frame(latency_frame);
     uint64_t f = vk_sync_submit_guest(handles, n, submitted_ticks);
+    vk_sync_set_latency_frame(0);
     vk_texture_copy_ahead(f);   // the render targets read back lately that it rendered: their copies right behind it
     uint64_t fe[2];
     vk_sync_fe_last(fe);   // DKB_FENCE_EARLY: a split whose guest fence is the tail's rendered in its first half too
@@ -266,7 +272,7 @@ static void replay_main(void *arg) {
         plat_mutex_unlock(&rl);
         vk_texture_wb_poll();   // asynchronous write-backs whose copies completed
         if (it.kind == RI_SUBMIT) {
-            uint64_t f = submit_sync(it.h, it.n, it.submitted_ticks);
+            uint64_t f = submit_sync(it.h, it.n, it.submitted_ticks, it.latency_frame);
             if (f != it.value)
                 rt_fatal("vk: replayed submission signalled %llu, queued as %llu", (unsigned long long)f,
                          (unsigned long long)it.value);
@@ -461,9 +467,10 @@ static void vk_be_program_release(const prog_t *p) { replay_drain(DR_PROG_RELEAS
 // Asynchronous: the handles (nvn_submit_prepare_async ran under the front end's submit lock) are copied and queued;
 // the value returned is the one the replay will signal.
 static uint64_t vk_be_submit(const uint64_t *handles, int n, uint64_t submitted_ticks) {
-    if (!gfx_replay_async()) return submit_sync(handles, n, submitted_ticks);
+    if (!gfx_replay_async()) return submit_sync(handles, n, submitted_ticks, vk_reflex_frame());
     vk_sync_start();
-    ReplayItem it = {.kind = RI_SUBMIT, .n = n, .submit_no = nvn_submit_count(), .submitted_ticks = submitted_ticks};
+    ReplayItem it = {.kind = RI_SUBMIT, .n = n, .submit_no = nvn_submit_count(), .submitted_ticks = submitted_ticks,
+                     .latency_frame = vk_reflex_frame()};
     if (n > 0) {
         it.h = malloc(sizeof *it.h * (size_t)n);
         if (!it.h) rt_fatal("vk: out of memory (replay queue)");

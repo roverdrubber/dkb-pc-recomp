@@ -68,6 +68,11 @@ static struct {
 // Bumped by every vk_reflex_release (under rm): a thread that left the sleep's wait with another epoch than it entered
 // with finds its device and state gone, and does nothing more.
 static uint64_t epoch;
+// For vk_reflex_submit_id, which runs under the queue lock and takes no Reflex lock (the order is queue lock, then
+// nothing else): whether markers flowed on the swapchain when on() last ran (atomic), and the last submission id
+// returned (guarded by the queue lock; reset by the release, when no submission can race it).
+static int flow_flag;
+static uint64_t last_submit_id;
 static PlatMutex rm = PLAT_MUTEX_INIT;
 
 // With rm held: the functions and the semaphore, once the device has the extensions.
@@ -124,7 +129,13 @@ static void off(void) {
 // With the present lock and rm held: the setting given to the driver for the swapchain of now (again for a new
 // swapchain); the swapchain while markers flow, VK_NULL_HANDLE otherwise. Markers starting, or the mode changing, moves
 // `since` up to the frame being made, so that a frame queued before keeps the no-marker rule.
+static VkSwapchainKHR on_locked(void);
 static VkSwapchainKHR on(void) {
+    VkSwapchainKHR sc = on_locked();
+    __atomic_store_n(&flow_flag, sc != VK_NULL_HANDLE, __ATOMIC_RELAXED);
+    return sc;
+}
+static VkSwapchainKHR on_locked(void) {
     if (!flowing()) {
         off();
         return VK_NULL_HANDLE;
@@ -166,7 +177,7 @@ void vk_reflex_input(void) {
     plat_mutex_lock(&rm);
     // Neither wanted and Reflex never on: nothing to give, and nothing is resolved (case D1).
     int idle = !flowing() && !R.ever_on;
-    if (idle) R.flow = 0;
+    if (idle) R.flow = 0, __atomic_store_n(&flow_flag, 0, __ATOMIC_RELAXED);
     plat_mutex_unlock(&rm);
     if (idle) return;
 
@@ -256,6 +267,15 @@ void vk_reflex_presented(uint64_t frame) {
     plat_mutex_unlock(&rm);
 }
 
+// The id for a submission of Reflex frame `frame` (vk.h). Assumption: submissions to the queue are made in the order
+// the queue lock is taken, so an id above the last one returned is above every id on the queue: ids never decrease
+// there (a part of frame N submitted after N+1's first tag stays untagged and inherits N+1's id, the known error).
+// Cases S1-S8 of tests/vk_reflex_test.py check it against a plain model.
+uint64_t vk_reflex_submit_id(uint64_t frame) {
+    if (!frame || !__atomic_load_n(&flow_flag, __ATOMIC_RELAXED) || frame <= last_submit_id) return 0;
+    return last_submit_id = frame;
+}
+
 // Before the device goes (vk_device.c vk_shutdown): the functions, the semaphore and the state belong to that device.
 // A thread still in the sleep's wait keeps the semaphore (it is not destroyed here and is then lost with the device).
 void vk_reflex_release(void) {
@@ -264,6 +284,8 @@ void vk_reflex_release(void) {
     if (R.sem && c && c->device && !R.waiting) vkDestroySemaphore(c->device, R.sem, NULL);
     memset(&R, 0, sizeof R);
     epoch++;
+    __atomic_store_n(&flow_flag, 0, __ATOMIC_RELAXED);
+    last_submit_id = 0;
     plat_mutex_unlock(&rm);
 }
 
@@ -275,6 +297,7 @@ void vk_reflex_input(void) {}
 void vk_reflex_present(uint64_t frame) { (void)frame; }
 void vk_reflex_presented(uint64_t frame) { (void)frame; }
 void vk_reflex_release(void) {}
+uint64_t vk_reflex_submit_id(uint64_t frame) { (void)frame; return 0; }
 
 #endif
 

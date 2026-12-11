@@ -202,6 +202,45 @@ def case_wait(h):
     check('W2 a release during the wait keeps the semaphore and resets the state', got, want)
 
 
+def submit_script(events):
+    """events: ('flow', 0|1) or ('submit', frame) or ('release',) in queue order; returns the script and the ids."""
+    script = []
+    for e in events:
+        script.append(' '.join(str(x) for x in e))
+    return script
+
+
+def case_submit(h):
+    """S: the id chained to each submission (VkLatencySubmissionPresentIdNV), in queue order."""
+    def run(name, events, want):
+        got = [x for x in h.run(submit_script(events)) if x.startswith('id ')]
+        check(name, got, [f'id {i}' for i in want])
+    on = [('flow', 1)]
+    run('S1 synchronous replay', on + [('submit', f) for f in (1, 1, 1, 2, 2, 3)], (1, 0, 0, 2, 0, 3))
+    run('S2 asynchronous: the blit of frame 1 after frame 2 was tagged', on + [('submit', 2), ('submit', 1)], (2, 0))
+    run('S3 markers off', [('flow', 0)] + [('submit', f) for f in (1, 2, 3)], (0, 0, 0))
+    run('S4 recorder submits a part of 4 after 5 was tagged', on + [('submit', 5), ('submit', 4)], (5, 0))
+    run('S5 on, off, on', on + [('submit', 6), ('flow', 0), ('submit', 7), ('flow', 1), ('submit', 8)], (6, 0, 8))
+    run('S6 release then a new device', on + [('submit', 5), ('release',), ('flow', 1), ('submit', 1), ('submit', 2)],
+        (5, 1, 2))
+    run('S7 frame 0 while markers flow', on + [('submit', 0), ('submit', 0)], (0, 0))
+    rng = random.Random(SEED)
+    events, want, last, flow, base = [], [], 0, 0, 0
+    for _ in range(10000):
+        if rng.random() < 0.1:
+            flow = rng.randrange(2)
+            events.append(('flow', flow))
+        base += rng.choice((0, 0, 1, 1, 2))   # frames rise, with repeats and late parts of earlier frames
+        f = max(0, base + rng.choice((-3, -1, 0, 0, 0, 1)))
+        events.append(('submit', f))
+        if flow and f > 0 and f > last:
+            last = f
+            want.append(f)
+        else:
+            want.append(0)
+    run('S8 10000 random (frame, flow) pairs against a plain model', events, want)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cc', required=True)
@@ -222,7 +261,7 @@ def main():
         subprocess.run(cmd, check=True, timeout=120)
         print(f'--- {opt}')
         h = Harness(exe)
-        for fn in (case_present, case_default, case_antilag, case_wait):
+        for fn in (case_present, case_default, case_antilag, case_wait, case_submit):
             fn(h)
     if failures:
         print(f'{len(failures)} case(s) failed: ' + ', '.join(sorted(set(failures))))

@@ -347,10 +347,10 @@ int rec_call(void (*fn)(void *), void *arg) {
     return 1;
 }
 
-typedef struct { VkCommandBuffer pro, cb; uint64_t fence; } A_Submit;
+typedef struct { VkCommandBuffer pro, cb; uint64_t fence, frame; } A_Submit;   // frame: the Reflex frame (vk_sync.c)
 static volatile uint64_t sub_put, sub_done;   // part submits queued by the producer, made by the recorder
 
-int rec_submit(VkCommandBuffer pro, VkCommandBuffer cb, uint64_t fence) {
+int rec_submit(VkCommandBuffer pro, VkCommandBuffer cb, uint64_t fence, uint64_t frame) {
     static int mode = -1;
     if (mode < 0) {
         mode = rt_knob("REC_SUBMIT", "0");
@@ -359,7 +359,7 @@ int rec_submit(VkCommandBuffer pro, VkCommandBuffer cb, uint64_t fence) {
     }
     if (!rec_thread || !RT_KNOB_ON(mode)) return 0;
     A_Submit *a = put(R_Submit, sizeof *a);
-    *a = (A_Submit){pro, cb, fence};
+    *a = (A_Submit){pro, cb, fence, frame};
     __atomic_store_n(&sub_put, sub_put + 1, __ATOMIC_RELEASE);
     unpub = 0;   // at once, whatever DKB_REC_BATCH says: the GPU waits for this packet
     __atomic_store_n(&head, put_h, __ATOMIC_RELEASE);
@@ -898,7 +898,7 @@ static void exec_cb(VkCommandBuffer cb, uint32_t op, void *p) {
                                             {.sType = VK_STRUCTURE_TYPE_COMMAND_BUFFER_SUBMIT_INFO, .commandBuffer = a->cb}};
         VkSubmitInfo2 si = {.sType = VK_STRUCTURE_TYPE_SUBMIT_INFO_2, .commandBufferInfoCount = a->pro ? 2 : 1,
                             .pCommandBufferInfos = a->pro ? cbi : cbi + 1};
-        VkResult r = vk_sync_queue_submit(&si, VK_NULL_HANDLE, a->fence);
+        VkResult r = vk_sync_queue_submit(&si, VK_NULL_HANDLE, a->fence, a->frame);
         if (r != VK_SUCCESS) {
             vk_device_fault_report(r);
             rt_fatal("vk: vkQueueSubmit2 of a part of value %llu failed (%d)", (unsigned long long)a->fence, (int)r);

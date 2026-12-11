@@ -148,6 +148,8 @@ static void complete_one(void) {
     callback_ns[i]=now_ns;callbacks[i].fn(callbacks[i].arg);
 }
 // Vulkan queue adapter. The real vk_sync_submit forwarding hop is also checked by vk_resource_frontier_test.py.
+uint64_t vk_reflex_frame(void) { return 0; }   // Reflex is off in this fixture (vk_backend.c submit_sync)
+void vk_sync_set_latency_frame(uint64_t frame) { (void)frame; }
 #if BY_VALUE_API
 uint64_t vk_sync_submit_guest(const uint64_t *h,int n,uint64_t stamp) {
     uint64_t f=++issued;vk_exec_record((VkCommandBuffer)1,h,n,f,stamp);

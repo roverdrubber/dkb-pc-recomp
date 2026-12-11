@@ -127,9 +127,11 @@ int rec_end_cb(VkCommandBuffer cb, int crumb, uint64_t n) {
     end_step = ++step; return recorder;
 }
 // DKB_REC_SUBMIT=0, the default: the recorder submits no part, split_impl submits every one itself.
-int rec_submit(VkCommandBuffer pro, VkCommandBuffer cb, uint64_t fence) {
-    NEED(recorder && cb == slots[cur_slot].cb && fence == cur_fence); (void)pro; return 0;
+int rec_submit(VkCommandBuffer pro, VkCommandBuffer cb, uint64_t fence, uint64_t frame) {
+    NEED(recorder && cb == slots[cur_slot].cb && fence == cur_fence); (void)pro; (void)frame; return 0;
 }
+uint64_t vk_reflex_submit_id(uint64_t frame) { (void)frame; return 0; }   // Reflex is off in this fixture
+static uint64_t latency_frame(void) { return 0; }   // vk_sync.c: no Reflex frame in this fixture
 void rec_begin(VkCommandBuffer cb) { NEED(cb == slots[cur_slot].cb && begin_step > submit_step); }
 void vk_crumb(VkCommandBuffer cb, int k, uint64_t n) { NEED(cb == slots[cur_slot].cb && k == VK_CRUMB_SUBMIT && n == cur_fence); }
 // vk_sync.c part_begin with DKB_REC_BEGIN=0, the default: the submitting thread begins the part, writes the submit

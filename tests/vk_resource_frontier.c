@@ -262,9 +262,11 @@ static void held_none(const char *where) { (void)where; }   // no split part hel
 void rec_begin(VkCommandBuffer cb) { (void)cb; }
 int rec_end_cb(VkCommandBuffer cb, int crumb, uint64_t fence) { (void)cb; (void)crumb; (void)fence; return 0; }
 // The recorder ends no command buffer above, so split_impl submits every part itself and never hands one over.
-int rec_submit(VkCommandBuffer pro, VkCommandBuffer cb, uint64_t fence) {
-    (void)pro; (void)cb; (void)fence; rt_fatal("unexpected recorder-side submit in the frontier fixture");
+int rec_submit(VkCommandBuffer pro, VkCommandBuffer cb, uint64_t fence, uint64_t frame) {
+    (void)pro; (void)cb; (void)fence; (void)frame; rt_fatal("unexpected recorder-side submit in the frontier fixture");
 }
+uint64_t vk_reflex_submit_id(uint64_t frame) { (void)frame; return 0; }   // Reflex is off in this fixture
+static uint64_t latency_frame(void) { return 0; }   // vk_sync.c: no Reflex frame in this fixture
 void rec_stats_log(void) {}
 static VkCommandBuffer prologue(VkCtx *c, uint64_t fence) { (void)c; check(fence == 2, "prologue fence"); return VK_NULL_HANDLE; }
 void vk_crumb(VkCommandBuffer cb, int kind, uint64_t value) { (void)cb; (void)kind; check(value == 2, "command crumb fence"); }

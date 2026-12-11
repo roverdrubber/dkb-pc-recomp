@@ -31,7 +31,8 @@ void rec_drain(void);                 // waits until the recorder made every cal
 // recorder submits pro (the part's mirror prologue, VK_NULL_HANDLE for none) and cb in queue order after its calls,
 // without a wait (1); 0 when the caller has to submit (no recorder, or DKB_REC_SUBMIT at its default of 0). fence:
 // the submission's value, for the failure message.
-int rec_submit(VkCommandBuffer pro, VkCommandBuffer cb, uint64_t fence);
+// frame: the Reflex frame the part belongs to (vk_sync.c vk_sync_set_latency_frame), carried to the recorder's submit
+int rec_submit(VkCommandBuffer pro, VkCommandBuffer cb, uint64_t fence, uint64_t frame);
 void rec_submit_wait(void);           // any thread: returns once every part queued by rec_submit so far is submitted
 void rec_stats_log(void);             // DKB_TRACE=perf: packets, bytes, drains and waits since the last call
 // The end of a sliced pass whose slices are still being recorded (vk_exec.c par_defer): between rec_capture_begin and

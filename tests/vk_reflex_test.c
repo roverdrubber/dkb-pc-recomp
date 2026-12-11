@@ -18,6 +18,8 @@
 //   release                    vk_reflex_release
 //   oinput | oflip AL          the calls Anti-Lag 2 got on bananza before this change (the oracle of case A2)
 //   setreflex FRAME SINCE FLOW sets the Reflex frame state directly (case A3)
+//   flow 0|1                   whether markers flow (what the last input stage found), for the submission ids
+//   submit F                   prints "id <vk_reflex_submit_id(F)>": a submission of Reflex frame F, in queue order
 //   stats                      prints the sleep counters and the state
 #include <assert.h>
 #include <stdarg.h>
@@ -175,6 +177,8 @@ int main(void) {
             if (a) vk_antilag_present(a);
             out("queue_present");
         } else if (!strcmp(cmd, "setreflex")) R.frame = a, R.since = b, R.flow = (int)c;
+        else if (!strcmp(cmd, "flow")) __atomic_store_n(&flow_flag, (int)a, __ATOMIC_RELAXED);
+        else if (!strcmp(cmd, "submit")) out("id %llu", (unsigned long long)vk_reflex_submit_id(a));
         else if (!strcmp(cmd, "stats"))
             out("stats sleeps=%llu timeouts=%llu waiting=%d tried=%d frame=%llu mode=%d", (unsigned long long)R.sleeps,
                 (unsigned long long)R.timeouts, R.waiting, R.tried, (unsigned long long)R.frame, R.mode);

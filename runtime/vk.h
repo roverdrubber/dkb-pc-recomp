@@ -239,6 +239,10 @@ void vk_reflex_input(void);
 void vk_reflex_present(uint64_t frame);
 void vk_reflex_presented(uint64_t frame);
 void vk_reflex_release(void);
+// With vk_queue_lock held (every gfx_queue submission takes it): the id to chain to a submission of Reflex frame
+// `frame` as VkLatencySubmissionPresentIdNV, 0 for none. Nonzero only while markers flow, frame > 0 and frame above
+// the last id returned (which it then becomes): the extension wants ids that never decrease on a queue.
+uint64_t vk_reflex_submit_id(uint64_t frame);
 uint64_t vk_latency_frame(void);            // the tag: vk_antilag_frame() & 0xffffffff | vk_reflex_frame() << 32
 void vk_latency_input(void);                // vk_antilag_input(), then vk_reflex_input()
 void vk_latency_present(uint64_t tag);      // low half nonzero: vk_antilag_present(low); high half: vk_reflex_present
@@ -861,7 +865,10 @@ uint64_t vk_sync_fence_done(void);         // highest done value
 uint64_t vk_sync_issued(void);             // newest submitted value (the one being recorded is this + 1)
 // vkQueueSubmit2 on the graphics queue under vk_queue_lock; a call over 10 ms is logged with value, the timeline value
 // the part belongs to. vk_sync.c and the recorder thread (vk_rec.c) submit their parts through it.
-VkResult vk_sync_queue_submit(const VkSubmitInfo2 *si, VkFence fence, uint64_t value);
+VkResult vk_sync_queue_submit(const VkSubmitInfo2 *si, VkFence fence, uint64_t value, uint64_t frame);
+// The Reflex frame number the parts of the submission the calling thread is about to make belong to (0: none); set
+// before vk_backend.c submit_sync and cleared after it. frame (vk_sync_queue_submit): see vk_reflex_submit_id.
+void vk_sync_set_latency_frame(uint64_t frame);
 void vk_sync_finish(void);                 // every submitted value done
 void vk_sync_shutdown(void);               // finish, stop the completion thread, free the command buffers
 // The op-stream replay (vk_exec.c): records the command handles of one submission into cb, which the caller has
