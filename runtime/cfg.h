@@ -28,8 +28,8 @@ int cfg_from_env(const char *name);
 int cfg_is_set(const char *name);
 // The device profile in use, "deck" or "desktop" (DKB_DEVICE_PROFILE, else what the machine is).
 const char *cfg_device_profile(void);
-// vk_dlss.c loads NGX in Windows builds. Presets and menu choices can offer DLSS in those builds.
-#ifdef _WIN32
+// vk_dlss.c loads NGX in Windows and Linux builds. Presets and menu choices can offer DLSS in those builds.
+#if defined(_WIN32) || defined(__linux__)
 #define CFG_HAS_DLSS 1
 #else
 #define CFG_HAS_DLSS 0

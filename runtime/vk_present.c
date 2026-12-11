@@ -39,6 +39,9 @@ static int g_headless;               // DKB_HEADLESS: the "swapchain" is a pool 
 // ---- swapchain and present state (g_pl)
 static PlatRMutex g_pl;
 static VkSwapchainKHR g_sc;
+static int g_sc_latency;                    // g_sc was made with latency mode allowed (NVIDIA Reflex, vk_reflex.c)
+static uint64_t g_sc_gen;                   // one more for each swapchain made: Reflex gives its mode to each anew
+static uint64_t g_next_id;                  // the present id the next present carries (vk_present_next_id), 0 none
 static VkFormat g_sc_fmt;
 static int g_sc_hdr;                        // HDR10 (hdr, vk_hdr.c): PQ code values in Rec. 2020; stored atomically
 static VkExtent2D g_sc_ext;
@@ -137,9 +140,17 @@ static void flip_locked(void) {
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1,
                            .pWaitSemaphores = &g_render_done[g_flip_idx], .swapchainCount = 1, .pSwapchains = &g_sc,
                            .pImageIndices = &g_flip_idx};
+    // NVIDIA Reflex (vk_reflex.c): the game's own frame carries its index as the present id its markers name
+    uint64_t id = g_sc_latency ? g_next_id : 0;
+    g_next_id = 0;
+#ifdef VK_NV_low_latency2
+    VkPresentIdKHR pid = {.sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &id};
+    if (id) pi.pNext = &pid;
+#endif
     vk_queue_lock();
     VkResult r = vkQueuePresentKHR(vk_ctx()->gfx_queue, &pi);
     vk_queue_unlock();
+    if (id) vk_reflex_presented(id);
     vk_device_fault_report(r);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) gfx_window_mark_dirty();
 }
@@ -256,7 +267,16 @@ static int build_swapchain(void) {
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = pick_present_mode(c->phys), .clipped = VK_TRUE,
         .oldSwapchain = old};
+#ifdef VK_NV_low_latency2
+    // NVIDIA Reflex (vk_reflex.c): latency mode allowed wherever the device has it; the mode itself is set per swapchain
+    VkSwapchainLatencyCreateInfoNV lat = {.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV,
+                                          .latencyModeEnable = VK_TRUE};
+    if (c->has_low_latency2) ci.pNext = &lat;
+#endif
+    g_sc_gen++;
+    g_sc_latency = 0;
     VkResult r = vkCreateSwapchainKHR(c->device, &ci, NULL, &g_sc);
+    if (r == VK_SUCCESS) g_sc_latency = c->has_low_latency2;
     if (r != VK_SUCCESS) {
         rt_log("gfx: vkCreateSwapchainKHR failed (%d)", (int)r);
         // A failed create still retires the swapchain it was given as oldSwapchain: that one can neither be acquired
@@ -808,6 +828,20 @@ void vk_present_flip(void) {
     plat_rmutex_unlock(&g_pl);
 }
 
+VkSwapchainKHR vk_present_latency_swapchain(uint64_t *gen) {
+    plat_rmutex_lock(&g_pl);
+    VkSwapchainKHR sc = g_sc && g_sc_latency && !g_headless ? g_sc : VK_NULL_HANDLE;
+    *gen = g_sc_gen;
+    plat_rmutex_unlock(&g_pl);
+    return sc;
+}
+
+void vk_present_next_id(uint64_t id) {
+    plat_rmutex_lock(&g_pl);
+    g_next_id = id;
+    plat_rmutex_unlock(&g_pl);
+}
+
 // GfxBackend.window_resize: the window has its new drawable size already (gfx_window.c called wsys_resize); the
 // swapchain follows it.
 void vk_present_window_resize(void) {
@@ -862,6 +896,7 @@ void vk_present_release(void) {
         if (g_sc) vkDestroySwapchainKHR(c->device, g_sc, NULL);
         if (g_surface) vkDestroySurfaceKHR(c->instance, g_surface, NULL);
         g_sc = VK_NULL_HANDLE; g_surface = VK_NULL_HANDLE; g_pool = VK_NULL_HANDLE; g_sc_n = 0; g_headless = 0;
+        g_sc_latency = 0, g_next_id = 0;
         g_started = 0;     // the window and its thread stay; the next gfx_window_start makes a new surface
     }
     plat_rmutex_unlock(&g_pl);

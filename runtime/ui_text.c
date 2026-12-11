@@ -99,8 +99,11 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_FRAME_GEN_BY_DESC] = "Built-in makes the frames from the picture alone. AMD FSR 3.1 also uses the scene's depth and motion "
                                   "and an optical flow, which takes more GPU time. It makes the 2x frames only.\n\n"
                                   "AMD's needs a temporal upscaler (DLSS, FSR 3.1 or FSR 4) with the 3D drawn below the output size; "
-                                  "a frame it cannot make gets the built-in one.",
+                                  "a frame it cannot make gets the built-in one.\n\n"
+                                  "NVIDIA DLSS (Windows or Linux build, RTX 40 or later, its frame generation model next to the "
+                                  "game) uses the same depth and motion, with the same need; it applies at the next start.",
     [UI_MENU_FRAME_GEN_BUILTIN] = "Built-in", [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3.1",
+    [UI_MENU_FRAME_GEN_DLSS] = "NVIDIA DLSS",
     [UI_MENU_FRAME_GEN_BY_NEEDS] = "needs DLSS, FSR 3.1 or FSR 4 with the 3D below the output size",
     [UI_MENU_MIRROR_BUDGET] = "Mirror memory limit",
     [UI_MENU_MIRROR_BUDGET_DESC] = "A ceiling on the video memory the copies of game memory (GPU memory mode: Mirror) take together, so that they leave room for textures on a small card. "
@@ -153,12 +156,12 @@ static const char *const text_en[UI_TEXT_COUNT] = {
                                "sharper picture at a higher GPU cost, and the upscaler and DLSS are not used. Applies at the next start.",
     [UI_MENU_SCENE_RES_AUTO] = "Auto (game)", [UI_MENU_SCENE_RES_FULL] = "Full",
     [UI_MENU_UPSCALER] = "Upscaling method",
-    [UI_MENU_UPSCALER_DESC] = "What scales the game's 3D scene up. Game's own keeps the game's upscaler. NVIDIA DLSS (Windows build, RTX GPU, "
-                              "nvngx_dlss.dll next to dkb.exe), AMD FSR 3.1 and AMD FSR 4 replace it; DLSS applies at the next start. "
+    [UI_MENU_UPSCALER_DESC] = "What scales the game's 3D scene up. Game's own keeps the game's upscaler. NVIDIA DLSS (Windows or Linux build, RTX GPU, "
+                              "its model next to the game, docs/dkb-dlss.md), AMD FSR 3.1 and AMD FSR 4 replace it; DLSS applies at the next start. "
                               "How the finished picture is then fitted to the window is the Window scaling filter's.",
     [UI_MENU_UPSCALER_GAME] = "Game's own", [UI_MENU_UPSCALER_DLSS] = "NVIDIA DLSS",
     [UI_MENU_UPSCALER_FSR3] = "AMD FSR 3.1", [UI_MENU_UPSCALER_FSR4] = "AMD FSR 4",
-    [UI_MENU_DLSS_WINDOWS_ONLY] = "DLSS requires the Windows build",
+    [UI_MENU_DLSS_UNAVAILABLE] = "DLSS requires the Windows or Linux build",
     [UI_MENU_PRESET] = "Performance preset",
     [UI_MENU_PRESET_DESC] = "Sets the render resolution, upscaler, texture compression and frame generation "
                             "for a class of PC. Recommended picks the level from your GPU memory, RAM and processor count. "
@@ -262,6 +265,9 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_ANTILAG] = "AMD Anti-Lag 2 (experimental)",
     [UI_MENU_ANTILAG_DESC] = "AMD GPUs: each frame starts as late as it can, for less input delay. Shown only where the "
                              "driver supports it.",
+    [UI_MENU_REFLEX] = "NVIDIA Reflex (experimental)",
+    [UI_MENU_REFLEX_DESC] = "NVIDIA GPUs: the driver starts each frame just before the GPU needs it, for less input "
+                            "delay. reflex = 2 in dkb.ini adds Boost. Shown only where the driver supports it.",
     [UI_MENU_CLOTH_REALTIME] = "Cloth on the clock",
     [UI_MENU_CLOTH_REALTIME_DESC] = "Steps cloth and hair by real time as well.",
     [UI_MENU_HIGHFPS_FIX] = "High frame rate fixes",
@@ -542,8 +548,11 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_FRAME_GEN_BY_DESC] = "Встроенный способ делает кадры только по картинке. AMD FSR 3.1 использует ещё глубину и движение сцены "
                                   "и оптический поток, на что уходит больше времени видеокарты. Он делает только кадры режима 2x.\n\n"
                                   "Для AMD нужен временной апскейлер (DLSS, FSR 3.1 или FSR 4), при котором 3D рисуется в разрешении ниже выходного; "
-                                  "кадр, который он не может сделать, получается встроенным способом.",
+                                  "кадр, который он не может сделать, получается встроенным способом.\n\n"
+                                  "NVIDIA DLSS (сборка для Windows или Linux, видеокарта RTX 40 или новее, модель генерации кадров "
+                                  "рядом с игрой) использует те же глубину и движение, с тем же условием; применяется при следующем запуске.",
     [UI_MENU_FRAME_GEN_BUILTIN] = "Встроенный", [UI_MENU_FRAME_GEN_FSR3] = "AMD FSR 3.1",
+    [UI_MENU_FRAME_GEN_DLSS] = "NVIDIA DLSS",
     [UI_MENU_FRAME_GEN_BY_NEEDS] = "нужен DLSS, FSR 3.1 или FSR 4 и 3D ниже выходного разрешения",
     [UI_MENU_MIRROR_BUDGET] = "Предел памяти зеркал",
     [UI_MENU_MIRROR_BUDGET_DESC] = "Ограничивает видеопамять, которую занимают все копии памяти игры (режим памяти GPU «Зеркало»), чтобы на небольшой видеокарте осталось место для текстур. "
@@ -596,10 +605,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_SCENE_RES_AUTO] = "Авто (игра)", [UI_MENU_SCENE_RES_FULL] = "Полное",
     [UI_MENU_UPSCALER] = "Метод апскейла",
     [UI_MENU_UPSCALER_DESC] = "Чем увеличивается 3D-сцена игры. «Апскейлер игры» оставляет встроенный апскейлер игры. NVIDIA DLSS "
-                              "(сборка для Windows, видеокарта RTX, nvngx_dlss.dll рядом с dkb.exe), AMD FSR 3.1 и AMD FSR 4 заменяют его; DLSS "
+                              "(сборка для Windows или Linux, видеокарта RTX, модель DLSS рядом с игрой, docs/dkb-dlss.md), AMD FSR 3.1 и AMD FSR 4 заменяют его; DLSS "
                               "применяется при следующем запуске. Как готовая картинка потом подгоняется под окно, определяет "
                               "фильтр масштабирования под окно.",
-    [UI_MENU_DLSS_WINDOWS_ONLY] = "DLSS требует сборку для Windows",
+    [UI_MENU_DLSS_UNAVAILABLE] = "DLSS требует сборку для Windows или Linux",
     [UI_MENU_PRESET] = "Набор настроек производительности",
     [UI_MENU_PRESET_DESC] = "Задаёт разрешение рендеринга, апскейлер, сжатие текстур и генерацию кадров для "
                             "класса ПК. «Рекомендуемый» выбирает уровень по видеопамяти, ОЗУ и числу процессоров. "
@@ -709,6 +718,10 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_ANTILAG] = "AMD Anti-Lag 2 (экспериментально)",
     [UI_MENU_ANTILAG_DESC] = "Видеокарты AMD: каждый кадр начинается как можно позже, задержка ввода меньше. "
                              "Показывается только там, где это поддерживает драйвер.",
+    [UI_MENU_REFLEX] = "NVIDIA Reflex (экспериментально)",
+    [UI_MENU_REFLEX_DESC] = "Видеокарты NVIDIA: драйвер начинает каждый кадр прямо перед тем, как он нужен видеокарте, "
+                            "задержка ввода меньше. reflex = 2 в dkb.ini добавляет Boost. Показывается только там, где "
+                            "это поддерживает драйвер.",
     [UI_MENU_CLOTH_REALTIME] = "Ткань по часам",
     [UI_MENU_CLOTH_REALTIME_DESC] = "Ткань и волосы тоже идут по реальному времени.",
     [UI_MENU_HIGHFPS_FIX] = "Исправления для высокого FPS",

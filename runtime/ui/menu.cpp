@@ -49,6 +49,7 @@ void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void vk_queue_lock(void);
 void vk_queue_unlock(void);
 int vk_antilag_available(void);   // vk_antilag.c: the device can run AMD Anti-Lag 2; its row is shown only then
+int vk_reflex_available(void);    // vk_reflex.c: the device can run NVIDIA Reflex; its row is shown only then
 int vk_splash_up(void);           // vk_splash.c: the start-up screen is up
 void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]);
 int res_sizes(unsigned out[2], unsigned scene[2]);
@@ -694,7 +695,8 @@ static const char *present_note(void) {
 // Frame generation (vk_framegen.c, Bananza only): off, Auto (a frame for each of the display's refreshes) or a fixed
 // 2x to 8x, live; the names follow the order of cfg.c's list of values. It makes no frames in VSync (fifo) mode, which
 // the note under the value says while both are chosen. "Made by" (frame_gen_by, vk_fsr3fi.c) is shown at 2x only, the
-// one multiplier AMD's interpolation makes frames for; its note says what AMD's needs while it is chosen.
+// one multiplier AMD's interpolation and NVIDIA's DLSS Frame Generation (vk_dlssg.c, builds with NGX) make frames for;
+// its note says what they need while one of them is chosen.
 static void rows_frame_gen(void) {
     static const UiTextId names[] = {UI_MENU_OFF, UI_MENU_AUTO, UI_MENU_FRAME_GEN_2X, UI_MENU_FRAME_GEN_3X,
                                      UI_MENU_FRAME_GEN_4X, UI_MENU_FRAME_GEN_5X, UI_MENU_FRAME_GEN_6X,
@@ -704,9 +706,10 @@ static void rows_frame_gen(void) {
     opt_choice("DKB_FRAME_GEN", UI_MENU_FRAME_GEN, names, 9, UI_MENU_FRAME_GEN_DESC,
                idle ? menu_text(UI_MENU_FRAME_GEN_VSYNC) : nullptr);
     if (!strcmp(mode, "2x")) {
-        static const UiTextId by[] = {UI_MENU_FRAME_GEN_BUILTIN, UI_MENU_FRAME_GEN_FSR3};
-        opt_choice("DKB_FRAME_GEN_BY", UI_MENU_FRAME_GEN_BY, by, 2, UI_MENU_FRAME_GEN_BY_DESC,
-                   !strcmp(cfg_value("DKB_FRAME_GEN_BY"), "fsr3") ? menu_text(UI_MENU_FRAME_GEN_BY_NEEDS) : nullptr);
+        static const UiTextId by[] = {UI_MENU_FRAME_GEN_BUILTIN, UI_MENU_FRAME_GEN_FSR3, UI_MENU_FRAME_GEN_DLSS};
+        const char *chosen = cfg_value("DKB_FRAME_GEN_BY");
+        opt_choice("DKB_FRAME_GEN_BY", UI_MENU_FRAME_GEN_BY, by, CFG_HAS_DLSS ? 3 : 2, UI_MENU_FRAME_GEN_BY_DESC,
+                   strcmp(chosen, "builtin") ? menu_text(UI_MENU_FRAME_GEN_BY_NEEDS) : nullptr);
     }
 }
 
@@ -783,7 +786,7 @@ static void rows_render_options(const MenuTarget &target) {
     // 2880x1620 virtual display on a 1440p or 1080p screen, it hid DLSS from the players of issues #152 and #306.
     if (no_upscale && rt_game_version) opt_disable_next(UI_MENU_NO_UPSCALING);
     opt_choice_list("DKB_UPSCALER", UI_MENU_UPSCALER, up_vals, up_names, N, UI_MENU_UPSCALER_DESC, up_cur,
-                    unavailable ? menu_text(UI_MENU_DLSS_WINDOWS_ONLY) : nullptr);
+                    unavailable ? menu_text(UI_MENU_DLSS_UNAVAILABLE) : nullptr);
     if (!rt_game_version && rt_patch_set("dkbscene") >= 0 && up_cur > 0) {   // dkb_wide.c dkb_scene_ratio
         static const UiTextId modes[] = {UI_MENU_AUTO, UI_MENU_DLSS_MODE_DLAA, UI_MENU_DLSS_MODE_QUALITY,
                                          UI_MENU_DLSS_MODE_BALANCED, UI_MENU_DLSS_MODE_PERFORMANCE,
@@ -891,6 +894,7 @@ static void tab_display(float scale) {
         row_fps_limit();
         opt_toggle("DKB_REALTIME", UI_MENU_DKB_REALTIME, UI_MENU_DKB_REALTIME_DESC);
         if (vk_antilag_available()) opt_toggle("DKB_ANTILAG", UI_MENU_ANTILAG, UI_MENU_ANTILAG_DESC);   // vk_antilag.c
+        if (vk_reflex_available()) opt_toggle("DKB_REFLEX", UI_MENU_REFLEX, UI_MENU_REFLEX_DESC);   // vk_reflex.c
         rows_frame_gen();
     }
     if (!rt_game_version && settings_section(UI_MENU_ULTRAWIDE, "ultrawide")) {

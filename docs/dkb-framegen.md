@@ -52,7 +52,7 @@ The Display tab of the settings menu (F1) has the Frame generation row (a note u
 
 ## AMD FSR 3.1 frame interpolation (`frame_gen_by = fsr3`, experimental)
 
-`frame_gen_by` (`DKB_FRAME_GEN_BY`, live) chooses what makes the frame at 2x: `builtin` (the default) is the interpolation above, which sees the picture only; `fsr3` is AMD's FSR 3.1 frame interpolation, which also uses the scene's depth and motion and an optical flow over the two pictures. The passes are AMD's own (FidelityFX SDK v1.1.4, commit `c6efa6bf7f2027b3ec94f28578bb5965eabb9e55`: ten frame interpolation passes, seven optical flow passes) compiled from `runtime/third_party/fidelityfx` by `tools/build_shaders.py` (`runtime/fsr3_fi_*_spv.h`, `runtime/fsr3_of_*_spv.h`) and recorded by `runtime/vk_fsr3fi.c` as compute dispatches; no AMD library is loaded.
+`frame_gen_by` (`DKB_FRAME_GEN_BY`, live, except `dlss` below) chooses what makes the frame at 2x: `builtin` (the default) is the interpolation above, which sees the picture only; `dlss` is NVIDIA's DLSS Frame Generation (below); `fsr3` is AMD's FSR 3.1 frame interpolation, which also uses the scene's depth and motion and an optical flow over the two pictures. The passes are AMD's own (FidelityFX SDK v1.1.4, commit `c6efa6bf7f2027b3ec94f28578bb5965eabb9e55`: ten frame interpolation passes, seven optical flow passes) compiled from `runtime/third_party/fidelityfx` by `tools/build_shaders.py` (`runtime/fsr3_fi_*_spv.h`, `runtime/fsr3_of_*_spv.h`) and recorded by `runtime/vk_fsr3fi.c` as compute dispatches; no AMD library is loaded.
 
 The depth and motion are the temporal upscaler's: `vk_dlss.c` `vk_temporal_inputs` makes them for DLSS, FSR 3.1 and FSR 4, and `vk_temporal_done` hands them to `vk_fsr3fi_note`. So AMD's frame is made only when:
 
@@ -77,6 +77,45 @@ Bananza draws the upscale into a 3D-sized R11G11B10F picture, then draws the HUD
 The log says `fsr3fi: the upscaled picture is copied before the game's HUD` when the copies are made, and the 2x `fg:` line counts the made frames that used the frames without their HUD. With FSR 4 (a Windows build, `vk_fsr4.c`) and DLSS (`vk_dlss.c`) the copy is taken the same way, from the same output image; those two were compiled but not run on the machine this was written on.
 
 Log lines: `fsr3fi: AMD FSR 3.1 frame interpolation can run on this GPU` and `fsr3fi: 17 pass pipelines ready` once the setting is chosen on a capable device, `fsr3fi: making the 2x frames at WxH from RWxRH depth and motion` at the first frame it makes, and `by AMD FSR 3.1 N, K of them with the frames without their HUD` in the 2x `fg:` line (below), which counts the made frames AMD's passes made and those of them that had the frames without their HUD. `fg: frame_gen_by = fsr3 needs the depth and motion of a temporal upscaler ...` says once that a frame had none.
+
+## NVIDIA DLSS Frame Generation (`frame_gen_by = dlss`, experimental)
+
+`frame_gen_by = dlss` makes the 2x frame with NVIDIA's DLSS Frame Generation (`runtime/vk_dlssg.c`) in place of AMD's
+interpolation, from the same inputs: the frame as shown (the history image), the temporal upscaler's depth and camera
+motion (`vk_temporal_inputs`, handed over through `vk_fsr3fi_note` and `vk_fsr3fi_take`), and this frame without its HUD
+(`shaders/fg_hudless.comp`, above). NVIDIA's feature keeps the frame before itself, so it needs only this frame's picture
+without its HUD. The matrices go over as NVIDIA's row-vector ones (the game's, transposed): view to clip (the
+projection), clip to view, and this frame's clip space to the last frame's and back. A frame the feature was not given
+in between (a skip, a frame without inputs) starts its history again.
+
+It needs:
+
+- the Windows or Linux build and an NVIDIA RTX 40 or later (NGX reports `FrameGeneration.Available`; it makes one frame
+  between two there, `DLSSG.MultiFrameCountMax` 1, so it runs at 2x only);
+- its model next to the game: `nvngx_dlssg.dll` on Windows, `libnvidia-ngx-dlssg.so.<version>` on Linux (NVIDIA's DLSS
+  SDK, `lib/<OS>_x86_64/rel/`; the Bananza setup fetches it with DLSS's, [dkb-dlss.md](dkb-dlss.md)). NGX looks for it in
+  the executable's folder only;
+- `frame_gen_by = dlss` at start: NGX's Vulkan extensions are asked for when the device is made (`vk_ngx_wanted`), so a
+  change from the menu takes a restart;
+- everything AMD's needs above: a temporal upscaler (`upscaler = dlss`, `fsr3` or `fsr4`) drawing the 3D below the
+  output size, an SDR picture, `frame_gen = 2x`, and a display that shows more than two frames per game frame.
+
+DLSS and DLSS Frame Generation share one NGX instance (`runtime/vk_ngx.h`): `vk_ngx_core` initialises it once from either
+thread, and every feature call goes through one lock, since DLSS records on the replay thread and frame generation on the
+present thread.
+
+Log lines: `dlss: NGX initialised: DLSS Super Resolution available, DLSS Frame Generation available`, then
+`dlssg: DLSS Frame Generation ready (<model path>)`, `dlssg: DLSS Frame Generation made for WxH frames (format F)` and a
+summary at the first frame and every 1800 (`dlssg: N frames made at WxH from RWxRH depth and motion, R history resets, K
+with the frame without its HUD; camera near N far F`). The 2x `fg:` line counts them as `by NVIDIA DLSS N`. When it
+cannot run, one `dlssg:` line says why (no model, no NGX, not available on the GPU, a creation or evaluation failure) and
+the built-in interpolation makes the frames for the rest of the run.
+
+Checked on Linux, 2026-11-26: RTX 4060 Laptop GPU, driver 595.99.02, `libnvidia-ngx-dlss.so.310.9.16` and
+`libnvidia-ngx-dlssg.so.310.9.16`, Bananza 1.0.0 in the tutorial mine, `upscaler = dlss`, `scene_res = 1.5`,
+`fps_limit = 30` with `DKB_REALTIME=1` (the window was on a 60 Hz display, so 2x needs the game at 30), present mode
+`immediate`: real 30.0 fps, shown 60.0 fps, 151 made frames in every 5 s, all by NVIDIA DLSS and all with the frame
+without its HUD; 3600 made frames with 6 history resets.
 
 ## Requirements
 
@@ -113,11 +152,11 @@ A skipped frame is shown as the game's frame alone.
 
 At 2x, every 5 seconds:
 
-`fg: 5.0 s: real R fps, shown S fps, made N (by AMD FSR 3.1 M, K of them with the frames without their HUD); skipped: no history A, hitch B, over refresh C, crop D; real cut short E; late >2 ms F`
+`fg: 5.0 s: real R fps, shown S fps, made N (by AMD FSR 3.1 M, by NVIDIA DLSS V, K of them with the frames without their HUD); skipped: no history A, hitch B, over refresh C, crop D; real cut short E; late >2 ms F`
 
 - real: game frames per second.
 - shown: real plus made frames per second.
-- made: made frames in the period; by AMD FSR 3.1: those AMD's passes made (`frame_gen_by = fsr3`), the rest the built-in interpolation; K: those of M that had the frames without their HUD.
+- made: made frames in the period; by AMD FSR 3.1: those AMD's passes made (`frame_gen_by = fsr3`); by NVIDIA DLSS: those DLSS Frame Generation made (`frame_gen_by = dlss`); the rest the built-in interpolation; K: those of M and V that had the frames without their HUD.
 - skipped: made frames not produced, by reason (see above).
 - real cut short: the game's frame was flipped before its half-interval wait ended because a newer frame was already waiting.
 - late >2 ms: the game's frame flipped more than 2 ms after its due time.
@@ -151,6 +190,32 @@ The set-up line says the mode: `fg: frame generation Auto on (experimental): a f
 On Linux, RADV has no `VK_AMD_anti_lag` of its own: Mesa ships it as the implicit layer `VK_LAYER_MESA_anti_lag`, which the Vulkan loader loads only with `ENABLE_LAYER_MESA_ANTI_LAG=1`. `vk_device.c` sets that variable before the instance when `antilag = 1` at start, unless the player set it either way (`DISABLE_LAYER_MESA_ANTI_LAG=1` still keeps the layer out). With `antilag = 0` at start the layer is not loaded, so on RADV turning Anti-Lag 2 on takes a restart, and its menu row appears only after one.
 
 Each game frame gives the driver two stages with the same index through `vkAntiLagUpdateAMD`: the input stage right after the game presented the frame before (`vk_backend.c` `vk_be_present`), where the driver may wait so the frame starts later, and the present stage right before that frame's present on the present thread (`present_main`). Each present job carries its frame's index. With frame generation only the game's own frame gives a present stage and the made frames give none, so the driver sees one present stage per game frame at every mode: at 2x `vk_fg_show` gives it right before the game frame's flip, and at Auto and 3x to 8x the set keeps the game frame's index from when it was recorded (`vk_fg_record`) and the display thread (`display_main`) gives it right before it presents the set's own game frame, under the present lock and only when the set is still live (the dead flag and the generation counter), as for the present itself. A set that is dropped or released gives no present stage. The game frame comes last in its set, so the stage lands after the made frames of that set have gone out. The log has `vk: AMD Anti-Lag 2: available (VK_AMD_anti_lag)`, `on` and `off` lines. The input stage is given on the thread that presents, which under asynchronous replay is up to a frame behind the game's simulation.
+
+## NVIDIA Reflex
+
+`reflex = 1` (`DKB_REFLEX=1`; `2` adds Boost, which keeps the GPU's clocks up; Display > Frame rate > NVIDIA Reflex,
+off by default, experimental), independent of frame generation but most useful with it: a made frame is shown before
+the game's own, which holds that one back by half a game frame. Code: `runtime/vk_reflex.c`. It is the Vulkan path
+of NVIDIA's low-latency mode, `VK_NV_low_latency2`, on Windows and Linux with the proprietary driver; no NVIDIA SDK is
+used. The row is shown only where the device has `VK_NV_low_latency2` and `VK_KHR_present_id` with its `presentId`
+feature. Both are enabled whenever they are there and the swapchain is made with latency mode allowed, so the setting
+applies at once.
+
+It uses the points Anti-Lag 2 uses (above), and the one index each present job keeps carries both (`vk_latency_frame`:
+Anti-Lag 2's in the low 32 bits, Reflex's in the high 32):
+
+- after the game presented a frame (`vk_backend.c` `vk_be_present`): that frame's `SIMULATION_END` and
+  `RENDERSUBMIT_START` markers, then `vkLatencySleepNV`, whose timeline semaphore the game's thread waits for (at most
+  50 ms), then the next frame's `SIMULATION_START` and `INPUT_SAMPLE`;
+- right before the game frame's own present (`vk_backend.c` `present_main`, `vk_framegen.c` `vk_fg_show` and the
+  display thread): `RENDERSUBMIT_END` and `PRESENT_START`; the present carries the frame's index as its present id
+  (`VkPresentIdKHR`, `vk_present.c` `flip_locked`), and `PRESENT_END` follows it. Made frames carry no id and no markers.
+
+The game's simulation and the recording of its draws both run on the game's thread between two presents, so the
+driver sees them as one simulation; the render submission is the step from the game's present to the present thread's
+blit. The game's frame rate limit still paces (`minimumIntervalUs` 0). Log lines: `vk: NVIDIA Reflex: available
+(VK_NV_low_latency2)` once, `vk: NVIDIA Reflex: on` (or `on, with Boost`, `off`) at each change, and every 1800 frames
+`vk: NVIDIA Reflex: N frames, slept X ms a frame on average, N sleeps cut short, N presents with markers`.
 
 ## Attribution
 

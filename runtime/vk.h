@@ -52,6 +52,7 @@ typedef struct VkCtx {
     int feedback;                           // VK_FEEDBACK_*
     uint32_t min_imported_host_alignment;   // VK_EXT_external_memory_host
     int device_index;                       // index in vkEnumeratePhysicalDevices
+    int has_low_latency2;                   // VK_NV_low_latency2 and VK_KHR_present_id with presentId (vk_reflex.c)
 } VkCtx;
 enum { VK_FEEDBACK_OFF, VK_FEEDBACK_RESTART, VK_FEEDBACK_LAYOUT };
 
@@ -163,6 +164,14 @@ typedef struct {
     // it (the game's format, a sampled view in GENERAL), for the frame without its HUD; NULL: none
     VkImageView picture;
     uint32_t picture_w, picture_h;
+    // for DLSS Frame Generation (vk_dlssg.c), which takes images and the camera as well as views: the images behind
+    // depth and motion (motion's is the upscaler's output size, written in its render-size corner), the depth's format,
+    // level and layer, and the scene's projection, view and clip-to-last-clip matrices (VkTemporalIn's)
+    VkImage depth_image, motion_image;
+    uint32_t motion_width, motion_height;
+    VkFormat depth_format;
+    uint32_t depth_level, depth_layer;
+    float proj[16], view[12], clip_to_prev[16];
 } VkFiInputs;
 // CRT filters on the present (vk_crt.c): with DKB_CRT_FILTER = lottes_grille|lottes_tv|hyllian|zfast, records the
 // filter over the rectangle {x, y, w, h} of the swapchain image dst, which is in TRANSFER_DST and holds the scaled SDR
@@ -196,6 +205,28 @@ uint64_t vk_antilag_frame(void);
 void vk_antilag_input(void);
 void vk_antilag_present(uint64_t frame);
 void vk_antilag_release(void);   // before the device goes (vk_shutdown): the next device starts it afresh
+// NVIDIA Reflex (vk_reflex.c, DKB_REFLEX: 1 on, 2 on with Boost), the same points as Anti-Lag 2's. vk_reflex_available:
+// the device and the swapchain can run it (0 before the device). vk_reflex_frame: the index of the game frame being made
+// now while on, 0 otherwise. vk_reflex_input: after the game presented, that frame's end, the driver's sleep and the
+// next frame's start. vk_reflex_present: before the present of game frame `frame` (0: none, as for a made frame), its
+// markers, and its index as the present id of the next present (vk_present_next_id); vk_reflex_presented: after the
+// present that carried present id `id`, from vk_present.c under the present lock.
+int vk_reflex_available(void);
+uint64_t vk_reflex_frame(void);
+void vk_reflex_input(void);
+void vk_reflex_present(uint64_t frame);
+void vk_reflex_presented(uint64_t id);
+void vk_reflex_release(void);   // before the device goes (vk_shutdown)
+// Both low-latency modes at once, through the one index a present job keeps (vk_reflex.c): vk_latency_frame where the
+// game presents, vk_latency_input after it, vk_latency_present before the game frame's own present.
+uint64_t vk_latency_frame(void);
+void vk_latency_input(void);
+void vk_latency_present(uint64_t tag);
+// The swapchain for Reflex's calls, with the present lock held (vk_present_lock): the swapchain of now when it was made
+// with latency mode allowed, VK_NULL_HANDLE otherwise; *gen is its generation (a new one for each swapchain made).
+VkSwapchainKHR vk_present_latency_swapchain(uint64_t *gen);
+// With the present lock held: the next present carries present id `id` (VkPresentIdKHR); 0 none.
+void vk_present_next_id(uint64_t id);
 // Colour adjustment on the present (vk_color.c): with DKB_COLOR_* away from their defaults, records a pass that writes
 // src's crop rectangle {x, y, w, h}, adjusted, into an RGBA16F image of that size in GENERAL and returns it (the caller
 // scales that one instead, crop {0, 0, w, h}); VK_NULL_HANDLE = nothing recorded. src is in GENERAL, fmt its format.
@@ -641,7 +672,7 @@ uint32_t vk_texture_epoch(void);                    // the write-watch snapshot 
 VkSampler vk_sampler_by_id(const dpool_ref *pool, int id);
 VkSampler vk_sampler_for(const samp_par *s);        // cached by content
 int vk_sampler_params(const dpool_ref *pool, int id, samp_par *out);
-// DLSS in place of the game's upscaler (vk_dlss.c, upscaler = dlss, experimental, NVIDIA on Windows). vk_dlss_wanted:
+// DLSS in place of the game's upscaler (vk_dlss.c, upscaler = dlss, experimental, NVIDIA on Windows and Linux). vk_dlss_wanted:
 // the setting asks for it and nothing has failed yet. vk_dlss_instance_exts / vk_dlss_device_exts: the extensions NVIDIA
 // NGX asks for (at most max into out; the instance call loads the NGX core first). vk_dlss_record: DLSS of in (sampled,
 // GENERAL) into out (storage, GENERAL), recorded into cb, the replay's command buffer, behind the caller's full barrier;
@@ -655,6 +686,9 @@ int vk_dlss_record(VkCommandBuffer cb, uint64_t fence, const VkTexImage *in, con
 int vk_dlss_warm(VkCommandBuffer cb, uint64_t fence);   // once, at the first compute dispatch: NGX and the model
                                                       // load; 1 when it recorded into cb (rebind after it)
 void vk_dlss_release(void);   // device idle, before it goes away
+// The DLSS model next to the executable (nvngx_dlss.dll on Windows, libnvidia-ngx-dlss.so.<version> on Linux): 1 with
+// its path in out; 0 when it is not there, with the path looked for in out where the folder is known.
+int vk_dlss_model_path(char *out, size_t cap);
 
 // The inputs both temporal upscalers take, DLSS above and FSR 3.1 below (vk_dlss.c): the scene's jitter, depth and camera
 // motion vectors, made from what the replay noted at the scene's draws. vk_temporal_inputs fills t for one frame of
@@ -673,6 +707,9 @@ typedef struct {
     uint32_t depth_level, depth_layer;
     float proj[16];
     double vp[16];                // for vk_temporal_done
+    float view[12];               // the scene's view matrix [R | t], row-major, as the game fills it
+    float clip_to_prev[16];       // this frame's clip space to the last frame's, row-major; set when reset is 0
+    uint32_t mv_width, mv_height; // mv_image's size (the upscaler's output size; the motion is in its w x h corner)
 } VkTemporalIn;
 int vk_temporal_inputs(VkCommandBuffer cb, uint32_t w, uint32_t h, uint32_t ow, uint32_t oh, int fresh, VkTemporalIn *t);
 void vk_temporal_done(const VkTemporalIn *t, uint32_t w, uint32_t h, uint32_t ow);
@@ -697,6 +734,23 @@ int vk_fsr3fi_generate(VkCommandBuffer cb, const VkFiInputs *in, VkImageView col
 void vk_fsr3fi_note_picture(VkCommandBuffer cb, const VkTexImage *out);
 void vk_fsr3fi_release(void);   // device idle, before it goes away
 int vk_fsr3_camera_factors(const float p[16], float f[4]);
+// DLSS Frame Generation (vk_dlssg.c, frame_gen_by = dlss, NVIDIA RTX 40 and later), the third way to make the 2x frame,
+// over the same inputs as AMD's. vk_ngx_wanted (vk_dlss.c): DLSS or DLSS Frame Generation was the setting at start, so
+// NGX's Vulkan extensions were asked for. vk_dlssg_wanted: the setting asks for it now and nothing has failed.
+// vk_fi_inputs_wanted: some interpolation takes the inputs above (AMD's or NVIDIA's). vk_dlssg_generate: records the
+// frame between the last frame NVIDIA's feature was given and `color` (the frame as shown: an 8-bit UNORM image in
+// GENERAL, width x height, with its sampled view) into `out` (a storage image of the same format and size, GENERAL);
+// hudless: the same frame before the game drew its HUD, or VK_NULL_HANDLE; on a command buffer whose earlier use is
+// done. 1 when it made it; 0 when it did not (not wanted, no inputs, a failure), which leaves the frame to the caller.
+// vk_dlssg_release: before NGX goes (vk_dlss_release). vk_dlssg_model_path: as vk_dlss_model_path, for its model.
+int vk_ngx_wanted(void);
+int vk_dlssg_wanted(void);
+int vk_fi_inputs_wanted(void);
+int vk_dlssg_generate(VkCommandBuffer cb, const VkFiInputs *in, VkImage color, VkImageView color_view, VkFormat format,
+                      VkImage hudless, VkImageView hudless_view, VkImage out, VkImageView out_view, uint32_t width,
+                      uint32_t height);
+void vk_dlssg_release(void);
+int vk_dlssg_model_path(char *out, size_t cap);
 
 // FSR 3.1 in place of the game's upscaler (vk_fsr3.c, upscaler = fsr3), over the inputs above. vk_fsr3_wanted: the
 // setting asks for it (read once a frame) and nothing has failed. vk_fsr3_record is vk_dlss_record's counterpart with

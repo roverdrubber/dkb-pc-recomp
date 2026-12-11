@@ -2,7 +2,8 @@
 
 The pinned table (LICENSE, FILES) is replaced by stand-ins. Checked: the license text comes back only with its pinned
 hash; fetch() puts the DLL and the license in place and installed() then holds; a DLL whose bytes differ is refused and
-leaves no file and no .part behind; the real table is one NVIDIA/DLSS release with a hash on every file.
+leaves no file and no .part behind; the real table is one NVIDIA/DLSS release with a hash on every file, the Windows and
+Linux models of DLSS and of DLSS Frame Generation, and this OS's in FILES.
 """
 import hashlib
 import http.server
@@ -86,11 +87,28 @@ class DlssTest(unittest.TestCase):
         self.pins.stop()
         self.assertTrue(dlss.REPO.startswith('https://raw.githubusercontent.com/NVIDIA/DLSS/'))
         self.assertIn(dlss.TAG, dlss.REPO)
-        self.assertEqual([name for _, name, _, _ in dlss.FILES], ['nvngx_dlss.dll'])
-        for _, _, size, sha in (dlss.LICENSE, *dlss.FILES):
-            self.assertGreater(size, 0)
-            self.assertEqual(len(sha), 64)
+        version = dlss.TAG.lstrip('v')
+        self.assertEqual({os_: [name for _, name, _, _ in files] for os_, files in dlss.FILES_BY_OS.items()},
+                         {'windows': ['nvngx_dlss.dll', 'nvngx_dlssg.dll'],
+                          'linux': [f'libnvidia-ngx-dlss.so.{version}', f'libnvidia-ngx-dlssg.so.{version}']})
+        for files in dlss.FILES_BY_OS.values():
+            for path, _, size, sha in (dlss.LICENSE, *files):
+                self.assertGreater(size, 0)
+                self.assertEqual(len(sha), 64)
+                self.assertNotIn('..', path)
+        self.assertEqual(dlss.FILES, dlss.FILES_BY_OS.get(dlss.host_os(), ()))
+        self.assertEqual(dlss.supported(), dlss.host_os() in ('windows', 'linux'))
         self.pins.start()
+
+    def test_os_table(self):
+        # This OS's file comes from the table; an OS without one (macOS) fetches nothing and turns the step off.
+        for name, platform, os_name, expected in (('windows', 'win32', 'nt', 'windows'), ('linux', 'linux', 'posix', 'linux'),
+                                                  ('macos', 'darwin', 'posix', 'darwin')):
+            with self.subTest(name), mock.patch.object(dlss.sys, 'platform', platform), \
+                    mock.patch.object(dlss.os, 'name', os_name):
+                self.assertEqual(dlss.host_os(), expected)
+        with mock.patch.object(dlss, 'FILES', ()):
+            self.assertFalse(dlss.supported())
 
 
 if __name__ == '__main__':

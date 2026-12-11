@@ -367,6 +367,9 @@ typedef struct {
 #ifdef VK_AMD_anti_lag
     VkPhysicalDeviceAntiLagFeaturesAMD antilag;
 #endif
+#ifdef VK_NV_low_latency2
+    VkPhysicalDevicePresentIdFeaturesKHR present_id;
+#endif
 } FeatureChain;
 
 static int create_device(void) {
@@ -374,7 +377,7 @@ static int create_device(void) {
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, NULL);
     VkExtensionProperties *ep = calloc(ne ? ne : 1, sizeof *ep);
     vkEnumerateDeviceExtensionProperties(g_vk.phys, NULL, &ne, ep);
-    const char *ext[49];   // one extra slot for FSR 4's optional compute derivatives
+    const char *ext[51];   // one extra slot for FSR 4's optional compute derivatives, two for NVIDIA Reflex
     uint32_t n_ext = 0;
     for (size_t i = 0; i < sizeof k_required_ext / sizeof *k_required_ext; i++) ext[n_ext++] = k_required_ext[i];
     // A portability implementation (MoltenVK) requires this one on every device it exposes; no feature of it is needed
@@ -466,6 +469,18 @@ static int create_device(void) {
                          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR);
         }
     }
+#ifdef VK_NV_low_latency2
+    // NVIDIA Reflex (vk_reflex.c): VK_NV_low_latency2 and the present ids its markers name (VK_KHR_present_id), enabled
+    // wherever the device has both, so the setting needs no restart; enabled alone they do nothing. Before the graphics
+    // pipeline library pair, like Anti-Lag 2 below.
+    int has_ll2_ext = n_ext < 43 && has_ext(ep, ne, VK_NV_LOW_LATENCY_2_EXTENSION_NAME) &&
+                      has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME);
+    if (has_ll2_ext) {
+        ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
+        ext[n_ext++] = VK_NV_LOW_LATENCY_2_EXTENSION_NAME;
+        CHAIN(present_id, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR);
+    }
+#endif
 #ifdef VK_AMD_anti_lag
     // AMD Anti-Lag 2 (vk_antilag.c): enabled wherever the device has it, so the setting needs no restart; enabled alone
     // it does nothing. Before the graphics pipeline library pair, which must stay the last two entries of the extension
@@ -490,6 +505,9 @@ static int create_device(void) {
 #ifdef VK_AMD_anti_lag
     g_vk.has_anti_lag = has_antilag_ext && c->antilag.antiLag;
 #endif
+#ifdef VK_NV_low_latency2
+    g_vk.has_low_latency2 = has_ll2_ext && c->present_id.presentId;
+#endif
     vk_caps_driver(g_vk.phys);
     vk_caps_features(&c->f2.features);
     if (has_dbuf) {
@@ -503,13 +521,13 @@ static int create_device(void) {
         vkGetPhysicalDeviceProperties2(g_vk.phys, &p2);
         if (!vk_caps_gpl(&c->gpl, &gp)) { *gpl_link = NULL; n_ext -= 2; }
     }
-    // upscaler = dlss on an NVIDIA GPU: the device extensions NVIDIA NGX asks for (vk_dlss.c), where the device has
-    // them, after the two above that n_ext -= 2 may take back. VK_EXT_buffer_device_address stays out when the core
-    // bufferDeviceAddress feature is on: both together are invalid (VUID-VkDeviceCreateInfo-pNext-04748).
-    if (vk_dlss_wanted() && g_vk.props.vendorID == 0x10de) {
+    // upscaler = dlss or frame_gen_by = dlss on an NVIDIA GPU: the device extensions NVIDIA NGX asks for (vk_dlss.c),
+    // where the device has them, after the two above that n_ext -= 2 may take back. VK_EXT_buffer_device_address stays
+    // out when the core bufferDeviceAddress feature is on: both together are invalid (VUID-VkDeviceCreateInfo-pNext-04748).
+    if (vk_ngx_wanted() && g_vk.props.vendorID == 0x10de) {
         const char *dx[16];
         int nd = vk_dlss_device_exts(dx, 16);
-        for (int i = 0; i < nd && n_ext < 48; i++) {
+        for (int i = 0; i < nd && n_ext < 50; i++) {
             if (!has_ext(ep, ne, dx[i])) rt_log("dlss: the device lacks %s, which NGX asks for (an older driver?)", dx[i]);
             else if (!listed(ext, n_ext, dx[i]) &&
                      !(c->f12.bufferDeviceAddress && !strcmp(dx[i], VK_EXT_BUFFER_DEVICE_ADDRESS_EXTENSION_NAME)))
@@ -653,6 +671,7 @@ int vk_init(void) {
 
 void vk_shutdown(void) {
     vk_antilag_release();   // its function and state belong to the device about to go
+    vk_reflex_release();    // its functions, semaphore and state as well
     plat_mutex_lock(&g_lock);
     if (g_ready) { destroy_all(); g_ready = 0; }
     plat_mutex_unlock(&g_lock);

@@ -393,6 +393,7 @@ class App:
             self.fsr4_box = ttk.Checkbutton(f, variable=self.fsr4_var, command=self.toggle_fsr4)
             self.bind_text(self.fsr4_box, 'text', 'dkb.ui.fsr4')
             self.fsr4_box.pack(anchor='w', pady=(8, 0))
+        if self.game == 'bananza' and dlss.supported():   # NVIDIA's DLSS is for Windows and Linux
             self.dlss_box = ttk.Checkbutton(f, variable=self.dlss_var, command=self.toggle_dlss)
             self.bind_text(self.dlss_box, 'text', 'dkb.ui.dlss')
             self.dlss_box.pack(anchor='w', pady=(8, 0))

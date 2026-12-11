@@ -630,8 +630,8 @@ assert '--full-build' in a and pathlib.Path(a[a.index('--expected')+1]).name=='e
             fetched.append(Path(folder))
             for _, name, _, _ in (b.dlss.LICENSE, *b.dlss.FILES):
                 (Path(folder) / name).write_bytes(b'x')
-        sizes = [(path, name, 1, sha) for path, name, _, sha in (b.dlss.LICENSE, *b.dlss.FILES)]
-        platform = patch.object(b, 'fsr4_platform', return_value=True)   # the step acts on Windows only
+        sizes = [(path, name, 1, sha) for path, name, _, sha in (b.dlss.LICENSE, *b.dlss.FILES_BY_OS['windows'])]
+        platform = patch.object(b.dlss, 'supported', return_value=True)   # the step acts where NVIDIA has DLSS
         platform.start()
         self.addCleanup(platform.stop)
         with patch.object(b.dlss, 'fetch', side_effect=fetch), patch.object(b.dlss, 'LICENSE', sizes[0]), \

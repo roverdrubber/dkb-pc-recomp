@@ -125,7 +125,7 @@ static struct {
     uint64_t last_at;     // when the previous job reached vk_fg_record; 0 = none
     int64_t interval;     // the game's frame interval, fg_pace_interval
     // the 5 s log
-    uint64_t t0, real, made_n, by_fsr, hudless_used, no_hist, hitch, over, crop, cut, late, set_waits;
+    uint64_t t0, real, made_n, by_fsr, by_dlss, hudless_used, no_hist, hitch, over, crop, cut, late, set_waits;
 } S;
 // S and the images are touched by vk_fg_record (the present thread) and vk_fg_release (the exit, under vk_present.c's g_pl
 // first: that order everywhere), so each holds this lock for its whole run; vk_fg_show copies what it needs and presents
@@ -478,13 +478,13 @@ static void log_stats(uint64_t now) {
                (double)S.made_n / s, (unsigned)S.no_hist, (unsigned)S.hitch, (unsigned)S.over, (unsigned)S.crop,
                (unsigned)S.set_waits);
     else
-        rt_log("fg: %.1f s: real %.1f fps, shown %.1f fps, made %u (by AMD FSR 3.1 %u, %u of them with the frames "
-               "without their HUD); skipped: no history %u, hitch %u, over refresh %u, crop %u; real cut short %u; "
-               "late >2 ms %u",
+        rt_log("fg: %.1f s: real %.1f fps, shown %.1f fps, made %u (by AMD FSR 3.1 %u, by NVIDIA DLSS %u, %u of them "
+               "with the frames without their HUD); skipped: no history %u, hitch %u, over refresh %u, crop %u; real "
+               "cut short %u; late >2 ms %u",
                s, (double)S.real / s, (double)(S.real + S.made_n) / s, (unsigned)S.made_n, (unsigned)S.by_fsr,
-               (unsigned)S.hudless_used, (unsigned)S.no_hist, (unsigned)S.hitch, (unsigned)S.over, (unsigned)S.crop,
+               (unsigned)S.by_dlss, (unsigned)S.hudless_used, (unsigned)S.no_hist, (unsigned)S.hitch, (unsigned)S.over, (unsigned)S.crop,
                (unsigned)S.cut, (unsigned)S.late);
-    S.t0 = now, S.real = S.made_n = S.by_fsr = S.hudless_used = S.no_hist = S.hitch = S.over = S.crop = S.cut = S.late = S.set_waits = 0;
+    S.t0 = now, S.real = S.made_n = S.by_fsr = S.by_dlss = S.hudless_used = S.no_hist = S.hitch = S.over = S.crop = S.cut = S.late = S.set_waits = 0;
 }
 
 // The display thread (Hookshot vk_framegen.cpp display_main): takes the sets in the order they were made and shows
@@ -550,7 +550,7 @@ static void display_main(void *arg) {
                 if (k == tag && st->frame_no) vk_thumbs_frame(st->frame_no);
                 // AMD Anti-Lag 2: only the game's own frame of the set has a present stage, not the made ones; the set
                 // keeps the game frame's index from when it was recorded
-                if (st->game[k]) vk_antilag_present(st->antilag);
+                if (st->game[k]) vk_latency_present(st->antilag);   // and NVIDIA Reflex's markers (vk_reflex.c)
                 vk_present_image_held(st->frame[k].img, VK_IMAGE_LAYOUT_GENERAL, st->fmt, (int)st->w, (int)st->h, NULL);
             }
             vk_present_unlock();
@@ -738,12 +738,15 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
     pass(cb, &S.luma, in, S.luma_img[cur].view, qw, qh, &luma_push, sizeof luma_push);
     // 2x with frame_gen_by = fsr3: AMD's interpolation makes the frame where the upscaler gave this frame's depth and
     // motion (vk_fsr3fi.c; a size that is not the 3D's shape, a first frame after a gap and a camera cut it refuses).
-    // The flow and synthesis passes below then run only for a frame it did not make (the luma above always runs: the
-    // built-in flow of a later frame reads it).
-    int by_amd = 0;
-    // AMD's passes take an SDR picture, so a PQ history (the game's own HDR picture) goes to the built-in interpolation.
+    // frame_gen_by = dlss: NVIDIA's DLSS Frame Generation makes it from the same inputs (vk_dlssg.c). The flow and
+    // synthesis passes below then run only for a frame neither made (the luma above always runs: the built-in flow of a
+    // later frame reads it).
+    int by_amd = 0, by_nv = 0;
+    // AMD's passes and NVIDIA's take an SDR picture here, so a PQ history (the game's own HDR picture) goes to the
+    // built-in interpolation.
     S.hudless_ok[cur] = 0;   // set below when this frame's picture without its HUD is made
-    if (!frames && any_made && !pq && vk_fsr3fi_wanted()) {
+    const int nv = vk_dlssg_wanted();
+    if (!frames && any_made && !pq && (nv || vk_fsr3fi_wanted())) {
         if (fi && fi->valid) {
             // The frame without its HUD (shaders/fg_hudless.comp), from the upscaled picture copied before the game
             // drew its HUD into it (vk_fsr3fi_note_picture). The game's last draw scales that picture to the whole
@@ -761,15 +764,24 @@ static int record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], co
                 S.hudless_ok[cur] = 1;
                 if (S.hudless_ok[prev]) hl = S.hudless_img[cur].view, hl_prev = S.hudless_img[prev].view;
             }
-            by_amd = vk_fsr3fi_generate(cb, fi, S.hist[cur].view, S.hist[prev].view, hl, hl_prev, S.made.view, uw, uh);
-            if (by_amd && hl) S.hudless_used++;
+            if (nv) {   // NVIDIA's keeps the frame before itself: this frame's picture without its HUD is enough
+                const int own = S.hudless_ok[cur];
+                by_nv = vk_dlssg_generate(cb, fi, S.hist[cur].img, S.hist[cur].view, S.img_fmt,
+                                          own ? S.hudless_img[cur].img : VK_NULL_HANDLE,
+                                          own ? S.hudless_img[cur].view : VK_NULL_HANDLE, S.made.img, S.made.view, uw, uh);
+                if (by_nv && own) S.hudless_used++;
+            } else {
+                by_amd = vk_fsr3fi_generate(cb, fi, S.hist[cur].view, S.hist[prev].view, hl, hl_prev, S.made.view, uw, uh);
+                if (by_amd && hl) S.hudless_used++;
+            }
         } else
-            say(SAY_NOFI, "fg: frame_gen_by = fsr3 needs the depth and motion of a temporal upscaler (upscaler = dlss, "
-                          "fsr3 or fsr4, with the 3D drawn below the output size): the built-in interpolation makes this "
-                          "frame", 0);
+            say(SAY_NOFI, "fg: frame_gen_by = fsr3 or dlss needs the depth and motion of a temporal upscaler (upscaler "
+                          "= dlss, fsr3 or fsr4, with the 3D drawn below the output size): the built-in interpolation "
+                          "makes this frame", 0);
     }
     if (by_amd) S.made_n++, S.by_fsr++;
-    if (any_made && !by_amd) {
+    if (by_nv) S.made_n++, S.by_dlss++;
+    if (any_made && !by_amd && !by_nv) {
         in[0] = (VkDescriptorImageInfo){S.nearest, S.luma_img[prev].view, G};
         in[1] = (VkDescriptorImageInfo){S.nearest, S.luma_img[cur].view, G};
         pass(cb, &S.flow, in, S.flow_img[0].view, fw, fh, NULL, 0);
@@ -874,7 +886,7 @@ void vk_fg_show(int (*pending)(void), uint64_t frame, uint64_t antilag) {
         uint64_t step = due - now;
         plat_wait_ns(step > 1000000 ? 1000000 : step);
     }
-    vk_antilag_present(antilag);   // AMD Anti-Lag 2: only the game's own frame has a present stage, not the made one
+    vk_latency_present(antilag);   // AMD Anti-Lag 2 and NVIDIA Reflex: only the game's own frame, not the made one
     vk_present_flip();
     plat_mutex_lock(&fgl);
     S.cut += cut;

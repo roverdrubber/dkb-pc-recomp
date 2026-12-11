@@ -6,21 +6,25 @@ scaling is the `window_filter` setting's, as with any upscaler (below). The sett
 
 Needs:
 
-- An NVIDIA RTX GPU on Windows, with a driver recent enough for DLSS. The driver installs the NGX core
-  (`_nvngx.dll`); the runtime finds it through the driver's registry keys.
-- `nvngx_dlss.dll`, the DLSS model, next to `dkb.exe`. DKB Recomp does not ship it. Take it from a game or from
-  NVIDIA's DLSS SDK release (310.5 or later for preset M, which `dlss_preset = m` asks for). The Bananza setup can fetch it
-  from NVIDIA after you accept NVIDIA's license (see below); DKB Recomp itself does not ship it.
+- An NVIDIA RTX GPU on Windows or Linux, with a driver recent enough for DLSS. The driver installs the NGX core: on
+  Windows `_nvngx.dll`, which the runtime finds through the driver's registry keys; on Linux `libnvidia-ngx.so.1`,
+  which the dynamic loader finds with the driver's other libraries (the proprietary NVIDIA driver; nouveau and NVK
+  have none).
+- The DLSS model next to the game: `nvngx_dlss.dll` next to `dkb.exe` on Windows, `libnvidia-ngx-dlss.so.<version>`
+  (for example `libnvidia-ngx-dlss.so.310.9.16`) next to `dkb` on Linux. DKB Recomp does not ship it. Take it from
+  NVIDIA's DLSS SDK release (`lib/Windows_x86_64/rel/` or `lib/Linux_x86_64/rel/`; 310.5 or later for preset M, which
+  `dlss_preset = m` asks for) or, on Windows, from a game. The Bananza setup can fetch it from NVIDIA after you accept
+  NVIDIA's license (see below).
 
 ## Turning it on
 
-1. Put `nvngx_dlss.dll` next to `dkb.exe` (not in a subfolder; the log line names the path it looked for).
+1. Put the model next to the game (not in a subfolder; the log line names the path it looked for).
 2. Pick NVIDIA DLSS in the F1 menu's upscaler row, or write `upscaler = dlss` under `[display]` in `dkb.ini`.
 3. Restart the game: NGX adds its Vulkan extensions when the device is made, so DLSS starts only with a run that
    began with `upscaler = dlss`.
 4. Keep `scene_res = auto`, or choose `full` for DLAA (native anti-aliasing, update 3.2.0 only, `docs/dkb-testing.md`).
    Without that patch `full` draws the 3D scene at the output size and the game runs no upscale to replace.
-5. Read `logs/dkb.log` next to `dkb.exe`. A run with DLSS on has `dlss: NGX core loaded`, then
+5. Read `logs/dkb.log` next to the game. A run with DLSS on has `dlss: NGX core loaded`, then
    `dlss: NGX initialised ...` and, once the game upscales, `dlss: Quality WxH -> WxH, preset K`. Every way it can
    stop logs one `dlss:` line with the reason; a `cfg: ... upscaler = '...' is not one of ...` line means the value
    was misspelt. `dlss: the game ran no upscale in the last 1800 frames` means the game draws its 3D scene at the
@@ -89,7 +93,19 @@ none.
 `dkb.log` gets a `dlss:` summary at the first frame and every 1800 frames: how many frames had depth and motion
 vectors, how many ran spatially, and how many started a new history.
 
-When anything is missing or fails (no NVIDIA GPU, no NGX core, no `nvngx_dlss.dll`, NGX initialisation or feature
+## Linux
+
+The runtime takes the same path as on Windows (`runtime/vk_dlss.c`): it loads the driver's `libnvidia-ngx.so.1` with
+`dlopen`, adds the Vulkan extensions it asks for when the instance and device are made, and finds the model next to `dkb`
+(`vk_dlss_model_path`, the first `libnvidia-ngx-dlss.so.*` there). NGX's parameter object is a C++ class; the Linux core is
+built with GCC, so its virtual methods are called through the Itanium C++ ABI's vtable order instead of MSVC's (the slot
+numbers at the top of `vk_dlss.c`). Checked on Bananza 1.0.0 with an RTX 4060 Laptop GPU, driver 595.99.02, and
+`libnvidia-ngx-dlss.so.310.9.16`: NGX initialised and the warm-up feature made in 240 to 340 ms, then 7200 frames upscaled
+from the tutorial mine at about 60 fps, 7199 of them with depth and camera motion. The core logs `dlss: NGX core loaded, it asks
+for 1 instance and 4 device extensions` there. Without the NVIDIA driver the log has `dlss: the driver's
+libnvidia-ngx.so.1 does not load` and the game's upscaler runs.
+
+When anything is missing or fails (no NVIDIA GPU, no NGX core, no model, NGX initialisation or feature
 creation fails, an input larger than the output), `dkb.log` gets one line starting with `dlss:` that says why, and
 the game's own upscaler runs for the rest of the run.
 
@@ -102,16 +118,18 @@ It takes DLSS's inputs from `vk_dlss.c` (`vk_temporal_inputs`: the jitter, the s
 vectors), the near and far distances from the scene's projection, and the game's depth as it is (the passes are built
 for a forward depth). A frame without a scene at the input size, or an unsupported GPU, leaves the dispatch to the game's
 upscaler; `dkb.log` gets `fsr3:` lines (the passes ready, the sizes, a summary every 1800 frames, and
-`fsr3: N frames, T temporal, R resets` at exit). RCAS is not used. The temporal inputs do not depend on NGX, so `fsr3` also builds and runs off Windows; only DLSS is Windows-only.
+`fsr3: N frames, T temporal, R resets` at exit). RCAS is not used. The temporal inputs do not depend on NGX, so `fsr3` also builds and runs where NGX does not (macOS); DLSS needs the Windows or Linux build.
 
-## Fetching `nvngx_dlss.dll` with the setup
+## Fetching the model with the setup
 
 Tick "Download NVIDIA DLSS from NVIDIA" in the Bananza setup window (or run `python -m installer ... --dlss accept`; NVIDIA RTX only,
 the setup does not check for the GPU). The window first shows NVIDIA's license (`LICENSE.txt` of the pinned release of
 <https://github.com/NVIDIA/DLSS>, fetched from there) and fetches nothing unless you accept it. The step (`installer/dlss.py`,
-`dkb_dlss`) then downloads `lib/Windows_x86_64/rel/nvngx_dlss.dll` at the tag, checks it against its pinned size and SHA-256, and puts it
-next to `dkb.exe` with the license (`NVIDIA-DLSS-license.txt`). A later setup keeps it; `--dlss off` (untick) stops fetching it and leaves
-the file. A failed download only warns. Windows only, as DLSS here.
+`dkb_dlss`) then downloads this system's model at the tag (`lib/Windows_x86_64/rel/nvngx_dlss.dll` on Windows,
+`lib/Linux_x86_64/rel/libnvidia-ngx-dlss.so.310.9.16` on Linux), checks it against its pinned size and SHA-256, and puts it
+next to the game with the license (`NVIDIA-DLSS-license.txt`). The same step fetches DLSS Frame Generation's model of the
+release (`nvngx_dlssg.dll`, `libnvidia-ngx-dlssg.so.310.9.16`) for `frame_gen_by = dlss` ([dkb-framegen.md](dkb-framegen.md)). A later setup keeps it; `--dlss off` (untick) stops fetching it and leaves
+the file. A failed download only warns. Windows and Linux only, as DLSS here.
 
 ## FSR 4 (`upscaler = fsr4`, issue #270)
 

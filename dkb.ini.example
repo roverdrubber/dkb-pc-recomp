@@ -23,6 +23,11 @@
 # antilag = 1 at start (so on RADV, turning it on needs a restart), unless you set ENABLE_LAYER_MESA_ANTI_LAG or
 # DISABLE_LAYER_MESA_ANTI_LAG yourself. Elsewhere changes while the game runs take effect at once.
 # antilag = 0
+# NVIDIA Reflex (experimental, off by default): on an NVIDIA GPU whose driver has VK_NV_low_latency2 (Windows and
+# Linux), the driver holds each frame's start back until the GPU is about to need it, for less delay from input to the
+# screen, most of all with frame generation. 1 on, 2 on with Boost (the GPU's clocks stay up). The row appears in
+# Display > Frame rate only where the device has it. Changes while the game runs take effect at once.
+# reflex = 0
 
 [performance]
 # The keys of this section and of [diagnostics] are for testing and troubleshooting, and take effect at the next start.
@@ -177,7 +182,8 @@
 # dlss, fsr3 and fsr4 below replace it. bilinear is also the older spelling of window_filter = linear, honoured only
 # while window_filter is not set. Changes while the game runs take effect at once.
 # upscaler = dlss (experimental, NVIDIA RTX only, read at start) also replaces the game's own upscaler with NVIDIA DLSS
-# and leaves the window to window_filter; it needs nvngx_dlss.dll next to dkb.exe (docs/dkb-dlss.md) and falls back to the
+# and leaves the window to window_filter; it needs the DLSS model next to the game (nvngx_dlss.dll on Windows,
+# libnvidia-ngx-dlss.so.<version> on Linux, docs/dkb-dlss.md) and falls back to the
 # game's upscaler, with a "dlss:" line in the log, when anything is missing.
 # upscaler = fsr3 (experimental, any GPU with push descriptors and extended storage formats, read each frame) does the same
 # with AMD FSR 3.1's temporal upscaler, from the same jitter, scene depth and camera motion DLSS gets; frames without a scene
@@ -242,6 +248,11 @@
 # frame_gen values always use the built-in one, as does the game's own HDR picture (hdr_native), which AMD's passes do
 # not take. AMD's passes are given the picture copied before the game draws its HUD, so the HUD is not moved with the
 # scene. Changes while the game runs take effect at once.
+# dlss (experimental, Windows and Linux builds, NVIDIA RTX 40 or later) makes them with NVIDIA DLSS Frame Generation from
+# the same depth and motion, with the same need for a temporal upscaler, and not from the game's own HDR picture either;
+# it needs its model next to the game (nvngx_dlssg.dll on Windows, libnvidia-ngx-dlssg.so.<version> on Linux,
+# docs/dkb-framegen.md) and takes effect at the next start. A "dlssg:" line in the log says why when it cannot run, and
+# the built-in interpolation runs instead.
 # The menu's Frame generation made by row shows while frame_gen is 2x.
 # frame_gen_by = builtin
 # Picture shape when the window's shape differs from the game resolution's (a 16:9 picture in a 21:9 fullscreen
