@@ -52,6 +52,7 @@ void rt_log(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 void vk_queue_lock(void);
 void vk_queue_unlock(void);
 int vk_antilag_available(void);   // vk_antilag.c: the device can run AMD Anti-Lag 2; its row is shown only then
+int vk_reflex_available(void);    // vk_reflex.c: the device can run NVIDIA Reflex; its row is shown only then
 int vk_splash_up(void);           // vk_splash.c: the start-up screen is up
 void gfx_fit_rect(int cw, int ch, int dw, int dh, int out[4]);
 int res_sizes(unsigned out[2], unsigned scene[2]);
@@ -987,6 +988,10 @@ static void tab_display(float scale) {
         row_fps_limit();
         opt_toggle("DKB_REALTIME", UI_MENU_DKB_REALTIME, UI_MENU_DKB_REALTIME_DESC);
         if (vk_antilag_available()) opt_toggle("DKB_ANTILAG", UI_MENU_ANTILAG, UI_MENU_ANTILAG_DESC);   // vk_antilag.c
+        if (vk_reflex_available()) {   // vk_reflex.c: off, on, on with Boost (the order of cfg.c's values 0|1|2)
+            static const UiTextId reflex_names[] = {UI_MENU_OFF, UI_MENU_ON, UI_MENU_REFLEX_BOOST};
+            opt_choice("DKB_REFLEX", UI_MENU_REFLEX, reflex_names, 3, UI_MENU_REFLEX_DESC);
+        }
         rows_frame_gen();
     }
     if (!rt_game_version && settings_section(UI_MENU_ULTRAWIDE, "ultrawide")) {

@@ -134,7 +134,8 @@ void vk_crumbs_report_address(uint64_t address);
 int vk_present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4]);
 // vk_present_image split in two: vk_present_blit submits the blit and leaves the present waiting, vk_present_flip
 // queues it. The next blit or a swapchain rebuild queues a waiting present first. thumbnail names the flight frame
-// to capture, and antilag names the game's Anti-Lag present stage. Zero disables either for this blit.
+// to capture, and antilag is the game frame's tag for AMD Anti-Lag 2 and NVIDIA Reflex (vk_latency_frame): their present
+// stages. Zero disables either for this blit.
 int vk_present_blit(VkImage src, VkImageLayout layout, VkFormat fmt, int w, int h, const int crop[4],
                     uint64_t thumbnail, uint64_t antilag);
 // The window scaling on the present (vk_fsr.c, window_filter.h): src's crop rectangle {x, y, w, h} scaled into the
@@ -207,8 +208,8 @@ void vk_crt_release(void);
 // place of the blit), 2 when the frames go to the display thread, which presents them (the caller neither blits nor
 // flips), 0 for the plain present (off, no history, a hitch, a failure). The game's texture is read only by the command
 // buffer it submits. vk_fg_show: presents the made frame, then the game's, whose flip waits half a frame interval, or
-// until pending() says another job is waiting. antilag (both): the game frame's AMD Anti-Lag 2 index, given as its
-// present stage right before the game's own frame is presented (vk_fg_show, or the display thread for a set); made
+// until pending() says another job is waiting. antilag (both): the game frame's tag for AMD Anti-Lag 2 and NVIDIA Reflex, given as
+// their present stage right before the game's own frame is presented (vk_fg_show, or the display thread for a set); made
 // frames get none.
 int vk_fg_record(VkImage src, VkFormat fmt, int w, int h, const int crop[4], const VkFiInputs *fi, uint64_t frame_no, uint64_t antilag);
 void vk_fg_show(int (*pending)(void), uint64_t frame, uint64_t antilag);

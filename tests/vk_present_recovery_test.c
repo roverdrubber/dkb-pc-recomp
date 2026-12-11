@@ -35,9 +35,11 @@ void gfx_window_mark_dirty(void) { dirty = 1; }
 int gfx_window_dirty(void) { return dirty; }
 int gfx_window_take_dirty(void) { int was = dirty; dirty = 0; return was; }
 void wsys_client_size(int *w, int *h) { *w = *h = 16; }
-void vk_antilag_present(uint64_t frame) {
-    if (frame) { markers++; marker = frame; }
+// The present stage of both low-latency modes (vk_reflex.c vk_latency_present): the test counts the tag it was given.
+void vk_latency_present(uint64_t tag) {
+    if (tag) { markers++; marker = tag; }
 }
+void vk_latency_presented(uint64_t tag) { (void)tag; }
 void vk_sidecar_invalidate(void) {}   // pre-tonemap DLSS sidecars: none here
 VKAPI_ATTR VkResult VKAPI_CALL vkGetPhysicalDeviceSurfaceCapabilitiesKHR(VkPhysicalDevice pd, VkSurfaceKHR surface,
                                                                         VkSurfaceCapabilitiesKHR *caps) {

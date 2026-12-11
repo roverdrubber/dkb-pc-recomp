@@ -40,6 +40,8 @@ static int g_headless;               // DKB_HEADLESS: the "swapchain" is a pool 
 // ---- swapchain and present state (g_pl)
 static PlatRMutex g_pl;
 static VkSwapchainKHR g_sc;
+static int g_sc_latency;     // g_sc was made with latency mode allowed (NVIDIA Reflex, vk_reflex.c)
+static uint64_t g_sc_gen;    // one more for each swapchain made: Reflex gives its mode to each anew
 static VkFormat g_sc_fmt;
 static int g_sc_hdr;                        // HDR10 (hdr, vk_hdr.c): PQ code values in Rec. 2020; stored atomically
 static VkExtent2D g_sc_ext;
@@ -68,7 +70,8 @@ static VkDeviceSize g_cap_size;
 static int g_cap_w, g_cap_h, g_cap_valid;
 static int g_flip_on;            // vk_present_blit submitted the blit of swapchain image g_flip_idx; vk_present_flip presents it
 static uint32_t g_flip_idx;
-static uint64_t g_flip_antilag;  // the game-frame marker belonging to this queued flip, zero for a generated frame
+static uint64_t g_flip_tag;      // the game frame's tag for this queued flip (vk_latency_frame: Anti-Lag 2's index low,
+                                 // Reflex's frame number high), zero for a generated frame
 
 // ---- DKB_FLIGHT thumbnails (flight.c; g_pl): each present also blits the swapchain image down into slot frame % g_th_n
 // of a host-visible ring. A slot's tag names the frame it holds complete; submitting a new frame clears the tag first,
@@ -130,10 +133,11 @@ static void flip_locked(void) {
     VkPresentInfoKHR pi = {.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR, .waitSemaphoreCount = 1,
                            .pWaitSemaphores = &g_render_done[g_flip_idx], .swapchainCount = 1, .pSwapchains = &g_sc,
                            .pImageIndices = &g_flip_idx};
-    if (g_flip_antilag) vk_antilag_present(g_flip_antilag);
+    if (g_flip_tag) vk_latency_present(g_flip_tag);   // both modes' present stage, before the present
     vk_queue_lock();
     VkResult r = vkQueuePresentKHR(vk_ctx()->gfx_queue, &pi);
     vk_queue_unlock();
+    if (g_flip_tag) vk_latency_presented(g_flip_tag);   // Reflex's PRESENT_END
     vk_device_fault_report(r);
     if (r == VK_ERROR_OUT_OF_DATE_KHR || r == VK_SUBOPTIMAL_KHR) gfx_window_mark_dirty();
 }
@@ -250,7 +254,16 @@ static int build_swapchain(void) {
         .imageSharingMode = VK_SHARING_MODE_EXCLUSIVE, .preTransform = caps.currentTransform,
         .compositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR, .presentMode = pick_present_mode(c->phys), .clipped = VK_TRUE,
         .oldSwapchain = old};
+#ifdef VK_NV_low_latency2
+    // NVIDIA Reflex (vk_reflex.c): latency mode allowed wherever the device has it; the mode is set per swapchain
+    VkSwapchainLatencyCreateInfoNV lat = {.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV,
+                                          .latencyModeEnable = VK_TRUE};
+    if (c->has_low_latency2) ci.pNext = &lat;
+#endif
+    g_sc_gen++;
+    g_sc_latency = 0;
     VkResult r = vkCreateSwapchainKHR(c->device, &ci, NULL, &g_sc);
+    if (r == VK_SUCCESS) g_sc_latency = c->has_low_latency2;
     if (r != VK_SUCCESS) {
         rt_log("gfx: vkCreateSwapchainKHR failed (%d)", (int)r);
         // A failed create still retires the swapchain it was given as oldSwapchain: that one can neither be acquired
@@ -751,7 +764,7 @@ static int present_image(VkImage src, VkImageLayout layout, VkFormat fmt, int w,
         g_ts_on[slot] = (uint8_t)timed;
         g_flip_on = 1;
         g_flip_idx = idx;
-        g_flip_antilag = antilag;
+        g_flip_tag = antilag;
         if (!defer) flip_locked();
         g_frame++;
         ret = 1;
@@ -827,6 +840,16 @@ void vk_present_extent(uint32_t *w, uint32_t *h) {
 void vk_present_lock(void) { plat_rmutex_lock(&g_pl); }
 void vk_present_unlock(void) { plat_rmutex_unlock(&g_pl); }
 
+// The swapchain Reflex marks, and its generation (one more for each swapchain made, so the mode is given to each). Null
+// when the "swapchain" is the headless pool or was made without latency mode. Called with the present lock held.
+VkSwapchainKHR vk_present_latency_swapchain(uint64_t *gen) {
+    plat_rmutex_lock(&g_pl);
+    VkSwapchainKHR sc = g_sc && g_sc_latency && !g_headless ? g_sc : VK_NULL_HANDLE;
+    *gen = g_sc_gen;
+    plat_rmutex_unlock(&g_pl);
+    return sc;
+}
+
 void vk_present_flip(void) {
     plat_rmutex_lock(&g_pl);
     flip_locked();
@@ -859,6 +882,7 @@ void vk_present_release(void) {
         vkDeviceWaitIdle(c->device);
         vk_queue_unlock();
         g_flip_on = 0;   // its blit is done (device idle); the swapchain goes away unpresented
+        g_sc_latency = 0;
         menu_vk_release();
         vk_fsr_release();
         vk_smaa_release();

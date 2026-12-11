@@ -278,12 +278,13 @@ class Model:
             if r['id'] > self.last_id + 1:
                 self.missed += r['id'] - self.last_id - 1
             self.last_id = r['id']
-            ok = all(r[k] for k in FIELDS[1:]) and r['ge'] >= r['inp'] and r['se'] >= r['ss'] and r['gs'] >= r['ds']
+            ok = all(r[k] for k in FIELDS[1:]) and r['ge'] >= r['inp'] and r['se'] >= r['ss']
             if not ok:
                 self.incomplete += 1
                 continue
             self.n += 1
             if len(self.spans) < CAP:
+                # the last span (waiting for the GPU) may be negative
                 self.spans.append((r['ge'] - r['inp'], r['se'] - r['ss'], r['gs'] - r['ds']))
             else:
                 self.dropped += 1
@@ -339,6 +340,9 @@ def case_report(h):
     assert m.incomplete == 1
     got, m = one('R5 5000 frames in one period', [ids(i, min(i + 63, 5000)) for i in range(1, 5001, 64)])
     assert m.n == 5000 and m.dropped == 5000 - CAP, (m.n, m.dropped)
+    _, m = one('R4c a frame the GPU started before the driver stamped it is complete, with a negative wait',
+               [ids(1, 5), [rep(6, gs=1_000_100, ds=1_000_900, ge=1_900_000)], ids(7, 9)])
+    assert m.incomplete == 0 and m.n == 9
     _, m = one('R6 frames the driver no longer had are counted missed', [ids(1, 30), ids(71, 100)])
     assert m.missed == 40
     # R7: 2000 random windows, overlapping, unordered, 3% zeros, in chunks that each get their own line.

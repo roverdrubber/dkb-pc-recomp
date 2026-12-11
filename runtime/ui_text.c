@@ -297,6 +297,10 @@ static const char *const text_en[UI_TEXT_COUNT] = {
     [UI_MENU_ANTILAG] = "AMD Anti-Lag 2 (experimental)",
     [UI_MENU_ANTILAG_DESC] = "AMD GPUs: each frame starts as late as it can, for less input delay. Shown only where the "
                              "driver supports it.",
+    [UI_MENU_REFLEX] = "NVIDIA Reflex (experimental)",
+    [UI_MENU_REFLEX_DESC] = "NVIDIA GPUs: the driver starts each frame as late as it can, for less input delay. With "
+                            "Boost the GPU's clocks also stay up. Shown only where the driver supports it.",
+    [UI_MENU_REFLEX_BOOST] = "On, with Boost",
     [UI_MENU_CLOTH_REALTIME] = "Cloth on the clock",
     [UI_MENU_CLOTH_REALTIME_DESC] = "Steps cloth and hair by real time as well.",
     [UI_MENU_HIGHFPS_FIX] = "High frame rate fixes",
@@ -863,6 +867,11 @@ static const char *const text_ru[UI_TEXT_COUNT] = {
     [UI_MENU_ANTILAG] = "AMD Anti-Lag 2 (экспериментально)",
     [UI_MENU_ANTILAG_DESC] = "Видеокарты AMD: каждый кадр начинается как можно позже, задержка ввода меньше. "
                              "Показывается только там, где это поддерживает драйвер.",
+    [UI_MENU_REFLEX] = "NVIDIA Reflex (экспериментально)",
+    [UI_MENU_REFLEX_DESC] = "Видеокарты NVIDIA: драйвер начинает каждый кадр как можно позже, задержка ввода меньше. "
+                            "С Boost частоты видеокарты ещё и остаются высокими. Показывается только там, где это "
+                            "поддерживает драйвер.",
+    [UI_MENU_REFLEX_BOOST] = "Вкл., с Boost",
     [UI_MENU_CLOTH_REALTIME] = "Ткань по часам",
     [UI_MENU_CLOTH_REALTIME_DESC] = "Ткань и волосы тоже идут по реальному времени.",
     [UI_MENU_HIGHFPS_FIX] = "Исправления для высокого FPS",
@@ -1449,6 +1458,10 @@ static const char *const text_zh_hans[UI_TEXT_COUNT] = {
     [UI_MENU_DKB_REALTIME_DESC] = "解锁“帧率上限”设置，包括高于 60 FPS 的帧率。游戏计时会随 FPS 变化自适应。此模式属实验性。",
     [UI_MENU_ANTILAG] = "AMD Anti-Lag 2（实验性）",
     [UI_MENU_ANTILAG_DESC] = "AMD 显卡：每帧尽可能晚开始，以降低输入延迟。仅在驱动支持时显示。",
+    [UI_MENU_REFLEX] = "NVIDIA Reflex（实验性）",
+    [UI_MENU_REFLEX_DESC] = "NVIDIA 显卡：驱动让每帧尽可能晚开始，以降低输入延迟。选择 Boost 时，显卡频率也保持在高位。"
+                            "仅在驱动支持时显示。",
+    [UI_MENU_REFLEX_BOOST] = "开启，带 Boost",
     [UI_MENU_CLOTH_REALTIME] = "布料跟随真实时间",
     [UI_MENU_CLOTH_REALTIME_DESC] = "布料和头发也按真实时间推进。",
     [UI_MENU_HIGHFPS_FIX] = "高帧率修正",
@@ -2154,6 +2167,11 @@ static const char *const text_pt_br[UI_TEXT_COUNT] = {
     [UI_MENU_ANTILAG] = "AMD Anti-Lag 2 (experimental)",
     [UI_MENU_ANTILAG_DESC] = "GPUs AMD: cada quadro começa o mais tarde possível, para menos atraso nos comandos. Aparece só onde o "
                              "driver oferece suporte.",
+    [UI_MENU_REFLEX] = "NVIDIA Reflex (experimental)",
+    [UI_MENU_REFLEX_DESC] = "GPUs NVIDIA: o driver começa cada quadro o mais tarde possível, para menos atraso nos "
+                            "comandos. Com Boost, os clocks da GPU também ficam altos. Aparece só onde o driver "
+                            "oferece suporte.",
+    [UI_MENU_REFLEX_BOOST] = "Ligado, com Boost",
     [UI_MENU_CLOTH_REALTIME] = "Tecidos pelo relógio",
     [UI_MENU_CLOTH_REALTIME_DESC] = "Avança tecidos e cabelos também pelo tempo real.",
     [UI_MENU_HIGHFPS_FIX] = "Correções de taxa de quadros alta",

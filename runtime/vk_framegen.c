@@ -95,7 +95,7 @@ typedef struct {
     uint32_t w, h;
     VkFormat fmt;               // the images' format (HIST_FMT or HIST_FMT_PQ), which vk_present_image shows them as
     uint64_t frame_no;          // the game frame for the thumbnails and the dump, 0 none
-    uint64_t antilag;           // the game frame's AMD Anti-Lag 2 index (vk_antilag.c), 0 none
+    uint64_t antilag;           // the game frame's tag for AMD Anti-Lag 2 and NVIDIA Reflex, 0 none
     int busy;                   // made and not yet all shown (D.mu)
 } Set;
 

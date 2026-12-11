@@ -466,6 +466,9 @@ typedef struct {
 #ifdef VK_AMD_anti_lag
     VkPhysicalDeviceAntiLagFeaturesAMD antilag;
 #endif
+#ifdef VK_NV_low_latency2
+    VkPhysicalDevicePresentIdFeaturesKHR present_id;
+#endif
 } FeatureChain;
 
 static int create_device(void) {
@@ -574,6 +577,19 @@ static int create_device(void) {
                          VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PIPELINE_EXECUTABLE_PROPERTIES_FEATURES_KHR);
         }
     }
+#ifdef VK_NV_low_latency2
+    // NVIDIA Reflex (vk_reflex.c): VK_NV_low_latency2 and the present ids it names (VK_KHR_present_id, whose presentId
+    // feature the driver asks for with it), enabled wherever the device has both, so the setting needs no restart;
+    // enabled alone they do nothing. Two slots, before the pipeline library pair and the DLSS slots, like Anti-Lag 2
+    // below (n_ext < 43 keeps the later ones inside EXT_MAX).
+    int has_ll2_ext = n_ext < 43 && has_ext(ep, ne, VK_NV_LOW_LATENCY_2_EXTENSION_NAME) &&
+                      has_ext(ep, ne, VK_KHR_PRESENT_ID_EXTENSION_NAME);
+    if (has_ll2_ext) {
+        ext[n_ext++] = VK_KHR_PRESENT_ID_EXTENSION_NAME;
+        ext[n_ext++] = VK_NV_LOW_LATENCY_2_EXTENSION_NAME;
+        CHAIN(present_id, VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR);
+    }
+#endif
 #ifdef VK_AMD_anti_lag
     // AMD Anti-Lag 2 (vk_antilag.c): enabled wherever the device has it, so the setting needs no restart; enabled alone
     // it does nothing. Before the graphics pipeline library pair, which must stay the last two entries of the extension
@@ -597,6 +613,9 @@ static int create_device(void) {
     vkGetPhysicalDeviceFeatures2(g_vk.phys, &c->f2);
 #ifdef VK_AMD_anti_lag
     g_vk.has_anti_lag = has_antilag_ext && c->antilag.antiLag;
+#endif
+#ifdef VK_NV_low_latency2
+    g_vk.has_low_latency2 = has_ll2_ext && c->present_id.presentId;
 #endif
     vk_caps_driver(g_vk.phys);
     vk_caps_features(&c->f2.features);
@@ -791,6 +810,7 @@ int vk_init(void) {
 
 void vk_shutdown(void) {
     vk_antilag_release();   // its function and state belong to the device about to go
+    vk_reflex_release();    // its functions, semaphore and state as well
     plat_mutex_lock(&g_lock);
     if (g_ready) { destroy_all(); g_ready = 0; }
     plat_mutex_unlock(&g_lock);
