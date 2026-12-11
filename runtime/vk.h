@@ -44,7 +44,8 @@ typedef struct VkCtx {
         has_astc_ldr,                       // textureCompressionASTC_LDR (enabled when reported)
         has_hdr_metadata,                   // VK_EXT_hdr_metadata (vk_hdr.c vk_hdr_metadata)
         has_swapchain_colorspace,           // VK_EXT_swapchain_colorspace enabled on the instance (HDR10 formats)
-        has_anti_lag;                       // VK_AMD_anti_lag enabled and its antiLag feature there (vk_antilag.c)
+        has_anti_lag,                       // VK_AMD_anti_lag enabled and its antiLag feature there (vk_antilag.c)
+        has_low_latency2;                   // VK_NV_low_latency2 and VK_KHR_present_id (presentId) enabled (vk_reflex.c)
     // Feedback loops (maxwell.md 1.9, vk_exec_draw.c feedback_prepare): a draw samples a target of its open pass that
     // an earlier draw of the pass wrote. DKB_FEEDBACK=0: VK_FEEDBACK_OFF (sampled in GENERAL without a barrier, the
     // old behaviour); VK_FEEDBACK_LAYOUT with VK_EXT_attachment_feedback_loop_layout and dynamicRenderingLocalRead
@@ -224,6 +225,27 @@ uint64_t vk_antilag_frame(void);
 void vk_antilag_input(void);
 void vk_antilag_present(uint64_t frame);
 void vk_antilag_release(void);   // before the device goes (vk_shutdown): the next device starts it afresh
+// NVIDIA Reflex through VK_NV_low_latency2 (vk_reflex.c, DKB_REFLEX = 0|1|2, DKB_REFLEX_REPORT). Its frame numbers and
+// Anti-Lag 2's travel together in one 64-bit tag (vk_latency_*): Anti-Lag 2's index in the low 32 bits, Reflex's frame
+// number in the high 32; 0 in a half means that mode has no frame (a made frame, or a frame queued while it was off).
+// vk_reflex_available: the device can run it (the menu asks; resolves nothing). vk_reflex_frame: the number of the game
+// frame being made now, 0 while markers are off or the frame is not covered. vk_reflex_input: after the game presented,
+// the markers, the driver's sleep and the next frame's markers. vk_reflex_present: with the present lock held, right
+// before vkQueuePresentKHR of game frame `frame`; vk_reflex_presented: right after it. vk_reflex_release: before the
+// device goes (vk_shutdown).
+int vk_reflex_available(void);
+uint64_t vk_reflex_frame(void);
+void vk_reflex_input(void);
+void vk_reflex_present(uint64_t frame);
+void vk_reflex_presented(uint64_t frame);
+void vk_reflex_release(void);
+uint64_t vk_latency_frame(void);            // the tag: vk_antilag_frame() & 0xffffffff | vk_reflex_frame() << 32
+void vk_latency_input(void);                // vk_antilag_input(), then vk_reflex_input()
+void vk_latency_present(uint64_t tag);      // low half nonzero: vk_antilag_present(low); high half: vk_reflex_present
+void vk_latency_presented(uint64_t tag);    // high half nonzero: vk_reflex_presented(high)
+// vk_present.c: the swapchain Reflex marks and its generation (up by one for every swapchain made); VK_NULL_HANDLE
+// when headless or when the swapchain has no latency mode. Under vk_present_lock.
+VkSwapchainKHR vk_present_latency_swapchain(uint64_t *gen);
 // Colour adjustment on the present (vk_color.c): with DKB_COLOR_* away from their defaults, records a pass that writes
 // src's crop rectangle {x, y, w, h}, adjusted, into an RGBA16F image of that size in GENERAL and returns it (the caller
 // scales that one instead, crop {0, 0, w, h}); VK_NULL_HANDLE = nothing recorded. src is in GENERAL, fmt its format.

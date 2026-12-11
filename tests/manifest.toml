@@ -1304,6 +1304,14 @@ needs = ["cc", "deps"]
 paths = ["runtime/vk.h", "runtime/vk_present.c", "tests/vk_present_recovery_test.c", "tests/vk_present_recovery_test.py"]
 
 [[test]]
+name = "vk-reflex"
+tier = 1
+area = "gfx"
+cmd = ["{python}", "tests/vk_reflex_test.py", "--cc", "{cc}", "--deps", "{deps}", "--out", "{out}"]
+needs = ["cc", "deps"]
+paths = ["runtime/vk.h", "runtime/vk_reflex.c", "tests/vk_reflex_test.c", "tests/vk_reflex_test.py"]
+
+[[test]]
 name = "dlss-pre-tonemap-split"
 tier = 1
 area = "gfx"
