@@ -16,6 +16,14 @@
 //                              vk_reflex_sleep. Prints "begins ID" first and "present id=ID" when the id was chained
 //   nopresent                  like frame, but the present side never runs (a minimised window): only begins + sleep
 //   release                    vk_reflex_release
+//   waitns N                   the sleep's wait takes N ns of kern_now_ns time; advance N: the clock moves N ns
+//   setwin N + N lines         the next vkGetLatencyTimingsNV returns these N reports; a line is
+//                              "id input simStart simEnd driverStart gpuStart gpuEnd" (microseconds)
+//   off_in_wait 1              the next wait turns both settings off while it runs
+//   echo 0|1                   vkGetLatencyTimingsNV answers from the markers it was given (last 64 present ids),
+//                              each marker stamped with a rising microsecond count, instead of from setwin
+//   acc_reset | accwin N + N lines | accline MODE SECONDS SLEEPS SLEPT_NS CUT
+//                              the accumulator alone: reset, add one window, print its line and counters
 //   stats                      prints the sleep counters and the state
 #include <assert.h>
 #include <stdarg.h>
@@ -32,7 +40,12 @@
 static VkCtx ctx;
 static int g_reflex, g_report, g_fg;
 static VkResult g_wait_result = VK_SUCCESS;
-static int g_setmode_fail;
+static int g_setmode_fail, g_echo, g_off_in_wait;
+static uint64_t g_now, g_wait_ns, g_stamp;
+static VkLatencyTimingsFrameReportNV g_win[256];
+static uint32_t g_win_n;
+// What the markers gave, by present id modulo 64 (echo mode).
+static VkLatencyTimingsFrameReportNV g_rec[64];
 
 static void out(const char *fmt, ...) __attribute__((format(printf, 1, 2)));
 static void out(const char *fmt, ...) {
@@ -50,14 +63,17 @@ int cfg_int(const char *name) {
     if (!strcmp(name, "DKB_REFLEX_REPORT")) return g_report;
     abort();   // reflex reads nothing else
 }
+// The report line goes to stdout for the cases that compare it; every other log line to stderr.
 void rt_log(const char *fmt, ...) {
-    char msg[512];
+    char msg[640];
     va_list ap;
     va_start(ap, fmt);
     vsnprintf(msg, sizeof msg, fmt, ap);
     va_end(ap);
-    fprintf(stderr, "[log] %s\n", msg);
+    if (strstr(msg, " frames reported")) out("report %s", msg);
+    else fprintf(stderr, "[log] %s\n", msg);
 }
+uint64_t kern_now_ns(void) { return g_now += 1000; }
 void plat_sleep_ms(uint32_t ms) { (void)ms; }
 
 // The lock: not recursive (a self-deadlock aborts).
@@ -83,6 +99,49 @@ static void VKAPI_CALL fake_marker(VkDevice dev, VkSwapchainKHR sc, const VkSetL
     assert(mi->marker < sizeof marker_names / sizeof *marker_names);
     out("marker %s %llu sc=%llu", marker_names[mi->marker == VK_LATENCY_MARKER_INPUT_SAMPLE_NV ? 6 : mi->marker],
         (unsigned long long)mi->presentID, (unsigned long long)(uintptr_t)sc);
+    VkLatencyTimingsFrameReportNV *r = &g_rec[mi->presentID % 64];
+    if (r->presentID != mi->presentID) *r = (VkLatencyTimingsFrameReportNV){.presentID = mi->presentID};
+    uint64_t t = ++g_stamp;
+    switch (mi->marker) {
+    case VK_LATENCY_MARKER_INPUT_SAMPLE_NV: r->inputSampleTimeUs = t; break;
+    case VK_LATENCY_MARKER_SIMULATION_START_NV: r->simStartTimeUs = t; break;
+    case VK_LATENCY_MARKER_SIMULATION_END_NV: r->simEndTimeUs = t; break;
+    case VK_LATENCY_MARKER_RENDERSUBMIT_START_NV: r->gpuRenderStartTimeUs = t; break;
+    case VK_LATENCY_MARKER_PRESENT_END_NV: r->gpuRenderEndTimeUs = t; break;
+    default: break;
+    }
+}
+
+static int rec_cmp(const void *a, const void *b) {
+    const VkLatencyTimingsFrameReportNV *x = a, *y = b;
+    return x->presentID < y->presentID ? -1 : x->presentID > y->presentID;
+}
+static void VKAPI_CALL fake_timings(VkDevice dev, VkSwapchainKHR sc, VkGetLatencyMarkerInfoNV *gi) {
+    (void)dev; (void)sc;
+    assert(gi->sType == VK_STRUCTURE_TYPE_GET_LATENCY_MARKER_INFO_NV);
+    VkLatencyTimingsFrameReportNV all[64];
+    const VkLatencyTimingsFrameReportNV *src = g_win;
+    uint32_t n = g_win_n;
+    if (g_echo) {
+        n = 0;
+        for (int i = 0; i < 64; i++)
+            if (g_rec[i].presentID) all[n++] = g_rec[i];
+        qsort(all, n, sizeof *all, rec_cmp);
+        src = all;
+    }
+    if (!gi->pTimings) {
+        out("timings count");
+        gi->timingCount = n;
+        return;
+    }
+    out("timings fill %u", gi->timingCount);
+    assert(gi->timingCount <= n);
+    for (uint32_t i = 0; i < gi->timingCount; i++) {
+        assert(gi->pTimings[i].sType == VK_STRUCTURE_TYPE_LATENCY_TIMINGS_FRAME_REPORT_NV);
+        VkLatencyTimingsFrameReportNV r = src[i];
+        r.sType = gi->pTimings[i].sType;
+        gi->pTimings[i] = r;
+    }
 }
 
 VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice dev, const char *name) {
@@ -91,6 +150,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice dev, const
     if (!strcmp(name, "vkSetLatencySleepModeNV")) return (PFN_vkVoidFunction)fake_set_mode;
     if (!strcmp(name, "vkLatencySleepNV")) return (PFN_vkVoidFunction)fake_sleep;
     if (!strcmp(name, "vkSetLatencyMarkerNV")) return (PFN_vkVoidFunction)fake_marker;
+    if (!strcmp(name, "vkGetLatencyTimingsNV")) return (PFN_vkVoidFunction)fake_timings;
     return NULL;
 }
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateSemaphore(VkDevice dev, const VkSemaphoreCreateInfo *ci,
@@ -111,6 +171,8 @@ VKAPI_ATTR VkResult VKAPI_CALL vkWaitSemaphores(VkDevice dev, const VkSemaphoreW
     assert(wi->semaphoreCount == 1 && wi->pSemaphores[0] && wi->pValues[0] >= 1);
     assert(!rl.p);   // the sleep waits outside the lock
     out("wait ns=%llu", (unsigned long long)timeout);
+    g_now += g_wait_ns;
+    if (g_off_in_wait) g_reflex = g_report = 0, g_off_in_wait = 0;   // the setting goes off during the sleep
     return g_wait_result;
 }
 
@@ -147,6 +209,20 @@ static void game_frame(int presented) {
     vk_reflex_sleep();
 }
 
+static ReflexAcc t_acc;
+static void read_reports(uint32_t n, VkLatencyTimingsFrameReportNV *out_reports) {
+    char line[256];
+    for (uint32_t i = 0; i < n; i++) {
+        unsigned long long v[7] = {0};
+        if (!fgets(line, sizeof line, stdin) ||
+            sscanf(line, "%llu %llu %llu %llu %llu %llu %llu", &v[0], &v[1], &v[2], &v[3], &v[4], &v[5], &v[6]) != 7)
+            abort();
+        out_reports[i] = (VkLatencyTimingsFrameReportNV){.sType = VK_STRUCTURE_TYPE_LATENCY_TIMINGS_FRAME_REPORT_NV,
+            .presentID = v[0], .inputSampleTimeUs = v[1], .simStartTimeUs = v[2], .simEndTimeUs = v[3],
+            .driverStartTimeUs = v[4], .gpuRenderStartTimeUs = v[5], .gpuRenderEndTimeUs = v[6]};
+    }
+}
+
 int main(void) {
     ctx.device = HANDLE(VkDevice, 5);
     ctx.has_low_latency2 = 1;
@@ -166,6 +242,31 @@ int main(void) {
         else if (!strcmp(cmd, "frame")) game_frame(1);
         else if (!strcmp(cmd, "nopresent")) game_frame(0);
         else if (!strcmp(cmd, "release")) vk_reflex_release();
+        else if (!strcmp(cmd, "waitns")) g_wait_ns = a;
+        else if (!strcmp(cmd, "advance")) g_now += a;
+        else if (!strcmp(cmd, "echo")) g_echo = (int)a;
+        else if (!strcmp(cmd, "off_in_wait")) g_off_in_wait = (int)a;
+        else if (!strcmp(cmd, "setwin")) {
+            assert(a <= 256);
+            g_win_n = (uint32_t)a;
+            read_reports(g_win_n, g_win);
+        } else if (!strcmp(cmd, "acc_reset")) memset(&t_acc, 0, sizeof t_acc);
+        else if (!strcmp(cmd, "accwin")) {
+            VkLatencyTimingsFrameReportNV w[256];
+            assert(a <= 256);
+            read_reports((uint32_t)a, w);
+            reflex_acc_add(&t_acc, w, (uint32_t)a);
+        } else if (!strcmp(cmd, "accline")) {
+            double secs;
+            unsigned long long sleeps, slept, cut;
+            int mode;
+            if (sscanf(line, "%*s %d %lf %llu %llu %llu", &mode, &secs, &sleeps, &slept, &cut) != 5) abort();
+            char buf[640];
+            reflex_acc_line(&t_acc, mode, secs, sleeps, slept, cut, buf, sizeof buf);
+            out("line %s", buf);
+            out("acc n=%u incomplete=%u missed=%u dropped=%u last_id=%llu", t_acc.n, t_acc.incomplete, t_acc.missed,
+                t_acc.dropped, (unsigned long long)t_acc.last_id);
+        }
         else if (!strcmp(cmd, "stats"))
             out("stats slept=%llu skipped=%llu waiters=%d tried=%d id=%llu mode=%d", (unsigned long long)R.slept,
                 (unsigned long long)R.skipped, R.waiters, R.tried, (unsigned long long)R.id, R.mode);
