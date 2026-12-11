@@ -133,7 +133,9 @@ def case_default(h):
         for _ in range(200):
             script += ['input', 'flip 0']
             want += ['al_input', 'queue_present']
-    check('D1 default path: 1000 frames, 5 generations', h.run(script), want)
+    # The game thread's step takes no present lock either: the present thread holds it across a present that can
+    # block on the display, and the default path must not wait behind it (vk_reflex.c vk_reflex_input, `idle`).
+    check('D1 default path: 1000 frames, 5 generations', h.run(script + ['input_locks']), want + ['input_locks 0'])
     # D2: after one frame at reflex 1 the mode is told off once per generation change, nothing else.
     script = ['reflex 1', 'gen 1', 'input', f'flip {tag(1)}', 'reflex 0']
     want = (input_lines(1, mode=(1, 0)) + flip_lines(1))

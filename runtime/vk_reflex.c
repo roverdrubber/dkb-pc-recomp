@@ -74,7 +74,7 @@ static uint32_t span_us(uint64_t from, uint64_t to) {
 // Adds one window of reports. Rules (cases R1-R7 of tests/vk_reflex_test.py, against a plain model):
 // - taken in presentID order, whatever order the driver gave them;
 // - an id at or below last_id was counted by an earlier window (id 0, an empty entry, is below any last_id) and is
-//   skipped; an id above last_id + 1 means frames the driver no longer had: the gap is added to `missed`;
+//   skipped; an id above last_id + 1 means frame numbers the driver did not report: the gap is added to `missed`;
 // - last_id then moves to the id, also for an incomplete frame, so that it is not looked at again;
 // - incomplete: any of the five timestamps the spans read (input sample, simulation start and end, GPU start and end)
 //   is 0 (the frame was not yet finished, or lacked a marker), or a span would be negative; it counts in `incomplete`

@@ -44,6 +44,9 @@ static uint64_t g_gen, g_antilag, g_now;
 static VkResult g_wait_result = VK_SUCCESS;
 static int g_setmode_fail, g_release_in_wait;
 static int g_present_depth;
+// Present-lock takes, and those made inside `input` (the game thread's step): the default path must take none, since
+// the present thread holds that lock across a present that can block on the display (vk_present.c flip_locked).
+static long g_present_locks, g_input_locks;
 static uint64_t g_wait_ns;
 static VkLatencyTimingsFrameReportNV g_win[256];
 static uint32_t g_win_n;
@@ -79,7 +82,7 @@ uint64_t kern_now_ns(void) { return g_now += 1000; }
 // documents (the present lock before rm) is checked when the present lock is taken.
 void plat_mutex_lock(PlatMutex *m) { assert(!m->p); m->p = (void *)1; }
 void plat_mutex_unlock(PlatMutex *m) { assert(m->p); m->p = NULL; }
-void vk_present_lock(void) { assert(!rm.p); g_present_depth++; }
+void vk_present_lock(void) { assert(!rm.p); g_present_depth++, g_present_locks++; }
 void vk_present_unlock(void) { assert(g_present_depth > 0); g_present_depth--; }
 VkSwapchainKHR vk_present_latency_swapchain(uint64_t *gen) {
     assert(g_present_depth > 0);   // the swapchain belongs to the present lock
@@ -207,7 +210,11 @@ int main(void) {
         else if (!strcmp(cmd, "wait")) g_wait_result = line[5] == 'T' ? VK_TIMEOUT : VK_SUCCESS;
         else if (!strcmp(cmd, "setmode_fail")) g_setmode_fail = (int)a;
         else if (!strcmp(cmd, "release_in_wait")) g_release_in_wait = (int)a;
-        else if (!strcmp(cmd, "input")) vk_latency_input();
+        else if (!strcmp(cmd, "input")) {
+            long before = g_present_locks;
+            vk_latency_input();
+            g_input_locks += g_present_locks - before;
+        } else if (!strcmp(cmd, "input_locks")) out("input_locks %ld", g_input_locks);
         else if (!strcmp(cmd, "tag")) out("tag %llu", (unsigned long long)vk_latency_frame());
         else if (!strcmp(cmd, "flip")) {
             do_present(a);
