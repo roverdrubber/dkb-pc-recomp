@@ -165,6 +165,44 @@ On Linux, RADV has no `VK_AMD_anti_lag` of its own: Mesa ships it as the implici
 
 Each game frame gives the driver two stages with the same index through `vkAntiLagUpdateAMD`: the input stage right after the game presented the frame before (`vk_backend.c` `vk_be_present`), where the driver may wait so the frame starts later, and the present stage right before that frame's `vkQueuePresentKHR`. Each present job carries its frame's index to `vk_present_blit`, which keeps it with the queued flip only after the blit's submit succeeded, and `vk_present.c` `flip_locked` gives the present stage just before the present, under the present lock. With frame generation only the game's own frame carries an index and the made frames carry none, so the driver sees one present stage per game frame at every mode: at 2x the pair stops if either blit fails, and at Auto and 3x to 8x the set keeps the game frame's index from when it was recorded (`vk_fg_record`) and the display thread (`display_main`) passes it with the set's own game frame only while the set is still live (the dead flag and the generation counter). A set that is dropped or released, a failed present, a headless run and a window that is closing give no present stage: the driver only hears of frames that reach the screen. The game frame comes last in its set, so the stage lands after the made frames of that set have gone out. The log has `vk: AMD Anti-Lag 2: available (VK_AMD_anti_lag)`, `on` and `off` lines. The input stage is given on the thread that presents, which under asynchronous replay is up to a frame behind the game's simulation.
 
+## NVIDIA Reflex
+
+`reflex = 0|1|2` (`DKB_REFLEX`; Display > Frame rate > NVIDIA Reflex, off by default, experimental, applies at once), independent of frame generation: 1 is on, 2 is on with Boost (the GPU's clocks stay up). Code: `runtime/vk_reflex.c`. The row is shown only where the device has `VK_NV_low_latency2` and `VK_KHR_present_id` with its `presentId` feature. Both are enabled whenever they are there, and the swapchain is made with latency mode allowed, so the setting needs no restart. With `reflex = 0` and the report off, nothing of the extension is called (the function lookup waits for the first request), except one `vkSetLatencySleepModeNV(off)` for each swapchain after Reflex was on. Not tested on Windows: the code compiles there as on Linux, nobody has run it.
+
+Where it hooks in, next to Anti-Lag 2: after the game presented a frame (`vk_backend.c` `vk_be_present`, `vk_latency_input`) the frame gets its `SIMULATION_END` and `RENDERSUBMIT_START` markers, `vkLatencySleepNV` makes the game's thread wait (at most 50 ms; a wait that gives up is counted) until the driver wants the next frame, and the new frame gets `SIMULATION_START` and `INPUT_SAMPLE`. Right before a game frame's `vkQueuePresentKHR` (`vk_present.c` `flip_locked`, `vk_latency_present`) it gets `RENDERSUBMIT_END` and `PRESENT_START`, and `PRESENT_END` follows the present. Made frames carry no tag and no marker. Anti-Lag 2 and Reflex share the one 64-bit tag each present job keeps (`vk_latency_frame`): Anti-Lag 2's index in the low 32 bits, Reflex's frame number in the high 32.
+
+The submissions of a frame's GPU work are booked to that frame: `vk_sync.c` `vk_sync_queue_submit` chains `VkLatencySubmissionPresentIdNV` with the frame's number to the submission (the number travels with the part: `vk_backend.c` `ReplayItem.latency_frame`, `vk_rec.c` `A_Submit.frame`). The extension wants ids that never decrease on a queue, so an id is chained only when it is above the last one (`vk_reflex_submit_id`, under the queue lock). Known error: submissions of frame N made after frame N+1 was tagged, and everything untagged (the present blit, frame generation, uploads), inherit the latest id on the queue, so they are booked to N+1.
+
+`reflex_report = 1` (`DKB_REFLEX_REPORT=1`, in `[diagnostics]`) sends the markers and logs the report with Reflex off (the sleep mode is told off). It is the way to get the latency without Reflex to compare with `reflex = 1` and `2`. While markers flow, `vkGetLatencyTimingsNV` is read every 30 game frames (the driver keeps its last 64, probed on the RTX 4060 Laptop GPU with driver 595.112.07), each frame report is counted once, and every 5 s one line is logged (and one more when the markers stop):
+
+`vk: NVIDIA Reflex: 5.0 s: <off|on|on with Boost>, N frames reported (M incomplete, K missed): input to GPU done A ms (p95 B), simulation C ms, input to GPU start D ms; slept E ms a frame, F sleeps cut short`
+
+- **input to GPU done** is `gpuRenderEndTimeUs - inputSampleTimeUs`: from the game reading its input to the GPU finishing the frame's work. The number Reflex should lower. p95 is the value at index `ceil(0.95 n) - 1` of the period's sorted values.
+- **simulation** is `simEndTimeUs - simStartTimeUs`.
+- **input to GPU start** is `gpuRenderStartTimeUs - inputSampleTimeUs`: the time before the GPU starts on the frame, which Reflex should shorten when the GPU is the limit. (The driver's own `driverStartTimeUs` is not used: the game submits most of a frame's GPU work during its simulation, before the present that the driver's stamp belongs to, so "GPU start minus driver start" is often negative.)
+- N counts the frames the driver reported with all of their timestamps (more than 4096 in one period are counted but left out of the averages), M those it reported with a timestamp still 0 or a negative span (a frame still running when it was first seen is one), K the frames between two reads the driver no longer had. `slept` and `sleeps cut short` are the sleep's counters of the period (0 with Reflex off).
+- The mode named is the one at the last read; a period ends when the mode changes.
+
+Measured on the RTX 4060 Laptop GPU (driver 595.112.07, Linux), see the table below. Each number is the median of the 5 s lines after the first 10 s of a 60 s run of one scenario, default synchronous replay.
+
+Setup: `DKB_OUTPUT_RES=7680x4320 DKB_RENDER_SCALE=200 DKB_FPS_LIMIT=unlimited DKB_VK_PRESENT=immediate`, 90 s of game time of one scenario, 1-minute load under 3 at the start of each run (except where noted). The game paces itself at 60 fps and is GPU-bound only after the scenario's scene transition (about 35 s in): before it the GPU needs 1 to 7 ms at lower settings and the game stays at 60 fps. Columns are the median of the 5 s lines of each part of the run (the first 10 s left out): input to GPU done (p95) / simulation / input to GPU start, in ms; `slept` is the report's ms a frame. The "transition" is the first line whose p95 is over 30 ms.
+
+| Run | Before transition | After transition | slept (ms a frame) | fps median |
+|---|---|---|---|---|
+| frame gen off, report only | 22.5 (24.9) / 16.7 / 5.9 | 38.0 (39.7) / 23.4 / 14.5 | 0.00 | 43.8 |
+| frame gen off, Reflex 1 | 22.8 (25.3) / 16.9 / 6.1 | 37.9 (39.7) / 23.4 / 14.3 | 0.00 | 43.7 |
+| frame gen off, Reflex 2 (Boost) | 22.3 (24.4) / 16.5 / 5.6 | 46.6 (40.4) / 30.1 / 14.2 (24 incomplete frames) | 0.00 | 43.7 |
+
+The sleep was 0.00 ms a frame, with no sleep cut short, in every line of the Reflex 1 and Reflex 2 runs, and the latency with Reflex 1 and 2 matched the report-only run, on this machine (RTX 4060 Laptop GPU, driver 595.112.07, Linux). Nothing here shows that Reflex lowers the latency.
+
+With `frame_gen = 2x` the same settings give, after a point about 40 to 47 s into the report (the "jump"), input to GPU done of 700 to 900 ms (input to GPU start 690 to 870 ms, simulation 45 ms) with the frame rate 20 to 25 fps. It also appears with `reflex = 0` and `reflex_report = 1` and without any window resize, so it is not a Reflex fault; it is the frame-generation backlog, under investigation. Rows as measured (the part after the jump, input to GPU done (p95) / simulation / input to GPU start; incomplete frames):
+
+| Run (frame gen 2x) | Before transition | After the jump | slept |
+|---|---|---|---|
+| report only (rerun at load 2.78) | 22.0 (24.5) / 16.8 / 4.5 | 745.5 (1357.0) / 47.0 / 722.9; 111 incomplete | 0.00 |
+| Reflex 1 | 25.8 (26.9) / 16.5 / 9.1 | 894.7 (1541.7) / 45.2 / 867.8; 38 incomplete | 0.10 |
+| Reflex 2 (Boost) | no separate part found | 744.7 (1391.0) / 45.2 / 722.3; 63 incomplete | 0.10 |
+
 ## Attribution
 
 The shaders and the approach come from Hookshot (<https://github.com/NotRexed/Hookshot>, GPL-3.0); Auto, the multipliers above 2x, the sets and the display thread from <https://git.notrexed.dev/Hookshot/Hookshot>. AMD FSR 3.1 frame interpolation: the passes are AMD's FidelityFX SDK (MIT), the dispatches follow Hookshot's `vk_fsr3fi.cpp` (<https://git.notrexed.dev/Hookshot/Hookshot>). See `THIRD_PARTY_NOTICES.md`.
