@@ -24,6 +24,12 @@
 // behind the game's simulation.
 //
 // With frame generation on, presents come from the display thread: Reflex is not used then (Hookshot does the same).
+//
+// DKB_REFLEX_REPORT = 1 gives the same markers with the sleep mode off, so the driver's own latency report can be read
+// for the game as it runs unpaced (the report itself: reflex_acc_add below). Reflex off with the report on is "report
+// only": a swapchain with latency mode, the markers, lowLatencyMode = 0, and no sleep (the markers alone do not pace
+// the game: measured on the probe and on the earlier branch). The two-sleeps-without-a-flip rule still guards the
+// sleep; it does not skip the markers of a report-only frame.
 #include <stdlib.h>
 #include <string.h>
 
@@ -89,10 +95,16 @@ static int wanted_mode(void) {
     return v < 0 ? 0 : v > 2 ? 2 : v;
 }
 
-// With rl held: the setting on, the extension and its feature, a swapchain made with latency mode, and no frame
+// DKB_REFLEX_REPORT: the driver's latency report is wanted (it needs the markers, not the sleep).
+static int report_on(void) { return cfg_int("DKB_REFLEX_REPORT") != 0; }
+
+// The markers go to the driver: Reflex is on, or only the report is.
+static int marking(void) { return wanted_mode() > 0 || report_on(); }
+
+// With rl held: markers wanted, the extension and its feature, a swapchain made with latency mode, and no frame
 // generation (its own display thread presents).
 static int on(void) {
-    if (!ready() || !R.swapchain || !R.latency || !wanted_mode()) return 0;
+    if (!ready() || !R.swapchain || !R.latency || !marking()) return 0;
     if (vk_fg_mode()) {
         if (!R.fg_logged) rt_log("vk: NVIDIA Reflex: not used with frame generation");
         R.fg_logged = 1;
@@ -115,7 +127,8 @@ static void apply_mode(void) {
     VkLatencySleepModeInfoNV m = {.sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_MODE_INFO_NV,
                                   .lowLatencyMode = want >= 1, .lowLatencyBoost = want == 2, .minimumIntervalUs = 0};
     VkResult r = R.set_mode(device_now(), R.swapchain, &m);
-    rt_log("vk: NVIDIA Reflex: %s%s", want == 0 ? "off" : want == 1 ? "on" : "on + boost",
+    // want == 0 here means the markers flow for the report alone (on() holds only while marking())
+    rt_log("vk: NVIDIA Reflex: %s%s", want == 0 ? "off (report only)" : want == 1 ? "on" : "on + boost",
            r == VK_SUCCESS ? "" : " (the driver refused the sleep mode)");
     R.mode = want;
 }
@@ -129,7 +142,7 @@ int vk_reflex_available(void) {
 
 void vk_reflex_swapchain_info(VkSwapchainCreateInfoKHR *ci) {
     plat_mutex_lock(&rl);
-    R.latency_next = ready() && wanted_mode() > 0;
+    R.latency_next = ready() && marking();
     if (R.latency_next) {   // Off: the swapchain as without Reflex
         R.latency_info = (VkSwapchainLatencyCreateInfoNV){.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_LATENCY_CREATE_INFO_NV,
                                                           .pNext = ci->pNext, .latencyModeEnable = VK_TRUE};
@@ -140,7 +153,7 @@ void vk_reflex_swapchain_info(VkSwapchainCreateInfoKHR *ci) {
 
 int vk_reflex_swapchain_stale(void) {
     plat_mutex_lock(&rl);
-    int s = R.ready && R.swapchain && R.latency != (wanted_mode() > 0);
+    int s = R.ready && R.swapchain && R.latency != marking();
     plat_mutex_unlock(&rl);
     return s;
 }
@@ -217,15 +230,24 @@ void vk_reflex_sleep(void) {
     generation = R.generation;
     apply_mode();   // the setting may have changed
     if (R.frame_marked) R.id++;   // the frame is over: the next one gets a new id
+    int pace = wanted_mode() > 0;   // report only: the markers, and no sleep
     // The present thread flips a frame later than the game sleeps after it, so one sleep without a flip is normal; two
-    // in a row mean nothing goes out (a minimised window): nothing to pace, and no 100 ms wait for it.
-    if (R.unsent >= 2) {
+    // in a row mean nothing goes out (a minimised window): nothing to pace, and no 100 ms wait for it. A report-only
+    // frame has no wait to skip and keeps its markers; its count stops at 2 so that it cannot wrap.
+    if (pace && R.unsent >= 2) {
         R.skipped++;
         plat_mutex_unlock(&rl);
         return;
     }
-    R.unsent++;
+    if (R.unsent < 2) R.unsent++;
     R.frame_marked = 0;
+    if (!pace) {   // assumption: the markers alone do not pace the game, so the report sees it unpaced
+        mark(VK_LATENCY_MARKER_SIMULATION_START_NV, R.id);
+        mark(VK_LATENCY_MARKER_INPUT_SAMPLE_NV, R.id);
+        R.frame_marked = 1;
+        plat_mutex_unlock(&rl);
+        return;
+    }
     if (++R.slept % 1800 == 0)
         rt_log("vk: NVIDIA Reflex: %llu sleeps run, %llu skipped", (unsigned long long)R.slept, (unsigned long long)R.skipped);
     wake = R.wake;
