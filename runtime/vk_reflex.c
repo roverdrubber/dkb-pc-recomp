@@ -45,7 +45,7 @@
 // The report: with the report on and markers flowing, every REPORT_QUERY_FRAMES game frames vkGetLatencyTimingsNV is
 // read on the game's thread (vk_reflex_sleep). Assumption: the driver keeps its last 64 frames (probed on driver
 // 595.112.07), so a read every 30 frames overlaps the one before and a frame is seen twice; reflex_acc_add counts each
-// id once and counts a gap (frames the driver no longer had) as missed instead of hiding it. Every REPORT_PERIOD_NS a
+// id once and counts a gap (frame numbers the driver did not report) as missed instead of hiding it. Every REPORT_PERIOD_NS a
 // line says what the driver measured, and a period ends earlier at a mode change and when the markers stop.
 #define REPORT_QUERY_FRAMES 30     // frames between two reads
 #define REPORT_WINDOW 64           // the most reports read in one query
@@ -117,9 +117,9 @@ static double mean_ms(const uint32_t *v, uint32_t k) {
     return k ? (double)sum / (double)k / 1000.0 : 0.0;
 }
 
-// The line of the period (its form is in docs/dkb-framegen.md, NVIDIA Reflex). mode: 0 off (the report alone), 1 on,
-// 2 on with Boost; the sleep counters are the period's. p95 is the value at index ceil(0.95 k) - 1 of the sorted kept
-// frames.
+// The line of the period (its form is in docs/dkb-framegen.md, "NVIDIA Reflex latency report"). mode: 0 off (the
+// report alone), 1 on, 2 on with Boost; the sleep counters are the period's. p95 is the value at index
+// ceil(0.95 k) - 1 of the sorted kept frames.
 static void reflex_acc_line(const ReflexAcc *a, int mode, double seconds, uint64_t sleeps, uint64_t slept_ns,
                             uint64_t cut_short, char *out, size_t cap) {
     uint32_t k = a->n - a->dropped;
@@ -188,8 +188,8 @@ static int ready(void) {
     VkSemaphoreTypeCreateInfo tc = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
                                     .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE};
     VkSemaphoreCreateInfo sc = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &tc};
-    R.ready = R.set_mode && R.sleep && R.marker && R.timings &&
-              vkCreateSemaphore(c->device, &sc, NULL, &R.wake) == VK_SUCCESS;
+    // R.timings is not part of the rule: a driver without it still runs Reflex, only the report (report_on) is off.
+    R.ready = R.set_mode && R.sleep && R.marker && vkCreateSemaphore(c->device, &sc, NULL, &R.wake) == VK_SUCCESS;
     R.id = 1;
     rt_log("vk: NVIDIA Reflex: %s", R.ready ? "available (VK_NV_low_latency2)" : "its functions are missing: off");
     return R.ready;
@@ -201,8 +201,9 @@ static int wanted_mode(void) {
     return v < 0 ? 0 : v > 2 ? 2 : v;
 }
 
-// DKB_REFLEX_REPORT: the driver's latency report is wanted (it needs the markers, not the sleep).
-static int report_on(void) { return cfg_int("DKB_REFLEX_REPORT") != 0; }
+// DKB_REFLEX_REPORT: the driver's latency report is wanted (it needs the markers, not the sleep) and the driver has
+// vkGetLatencyTimingsNV. Without that function it is off, and so are the markers it alone would have given.
+static int report_on(void) { return R.timings && cfg_int("DKB_REFLEX_REPORT") != 0; }
 
 // The markers go to the driver: Reflex is on, or only the report is.
 static int marking(void) { return wanted_mode() > 0 || report_on(); }

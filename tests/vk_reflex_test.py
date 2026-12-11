@@ -134,6 +134,17 @@ def case_modes(h):
         got = [x for x in got if x.startswith(DRIVER) and not x.startswith('setmode')]
         check(f'M5 frame generation on (reflex {reflex}, report {report}): no marker, no sleep', got, [])
 
+    # M8: a driver without vkGetLatencyTimingsNV: Reflex runs as the maintainer's (M2), the report adds no marker, no
+    # latency swapchain and no read.
+    got = setup_lines(h.run(['no_timings 1', 'reflex 1', 'report 1', 'gen 1'] + ['frame'] * 40))
+    want = [swapchain(1), setmode(1, 0)]
+    for n in range(1, 41):
+        want += frame_lines(n, paced=True)
+    check('M8 no timings function, Reflex on: as M2, nothing read', got, want)
+    got = setup_lines(h.run(['no_timings 1', 'reflex 0', 'report 1', 'gen 1', 'stale'] + ['frame'] * 40))
+    check('M8 no timings function, report only: nothing marked, nothing stale', got,
+          [swapchain(0), 'stale 0'] + ['begins 0'] * 40)
+
     # M6: report only with no present going out (a minimised window): the markers keep coming, nothing sleeps.
     got = setup_lines(h.run(['reflex 0', 'report 1', 'gen 1'] + ['nopresent'] * 6))
     want = [swapchain(1), setmode(0, 0)]

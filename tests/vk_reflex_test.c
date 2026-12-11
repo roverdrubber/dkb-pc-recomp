@@ -20,6 +20,7 @@
 //   setwin N + N lines         the next vkGetLatencyTimingsNV returns these N reports; a line is
 //                              "id input simStart simEnd driverStart gpuStart gpuEnd" (microseconds)
 //   off_in_wait 1              the next wait turns both settings off while it runs
+//   no_timings 1               the driver lacks vkGetLatencyTimingsNV (set before the first swapchain)
 //   echo 0|1                   vkGetLatencyTimingsNV answers from the markers it was given (last 64 present ids),
 //                              each marker stamped with a rising microsecond count, instead of from setwin
 //   acc_reset | accwin N + N lines | accline MODE SECONDS SLEEPS SLEPT_NS CUT
@@ -40,7 +41,7 @@
 static VkCtx ctx;
 static int g_reflex, g_report, g_fg;
 static VkResult g_wait_result = VK_SUCCESS;
-static int g_setmode_fail, g_echo, g_off_in_wait;
+static int g_setmode_fail, g_echo, g_off_in_wait, g_no_timings;
 static uint64_t g_now, g_wait_ns, g_stamp;
 static VkLatencyTimingsFrameReportNV g_win[256];
 static uint32_t g_win_n;
@@ -150,7 +151,7 @@ VKAPI_ATTR PFN_vkVoidFunction VKAPI_CALL vkGetDeviceProcAddr(VkDevice dev, const
     if (!strcmp(name, "vkSetLatencySleepModeNV")) return (PFN_vkVoidFunction)fake_set_mode;
     if (!strcmp(name, "vkLatencySleepNV")) return (PFN_vkVoidFunction)fake_sleep;
     if (!strcmp(name, "vkSetLatencyMarkerNV")) return (PFN_vkVoidFunction)fake_marker;
-    if (!strcmp(name, "vkGetLatencyTimingsNV")) return (PFN_vkVoidFunction)fake_timings;
+    if (!strcmp(name, "vkGetLatencyTimingsNV") && !g_no_timings) return (PFN_vkVoidFunction)fake_timings;
     return NULL;
 }
 VKAPI_ATTR VkResult VKAPI_CALL vkCreateSemaphore(VkDevice dev, const VkSemaphoreCreateInfo *ci,
@@ -245,6 +246,7 @@ int main(void) {
         else if (!strcmp(cmd, "waitns")) g_wait_ns = a;
         else if (!strcmp(cmd, "advance")) g_now += a;
         else if (!strcmp(cmd, "echo")) g_echo = (int)a;
+        else if (!strcmp(cmd, "no_timings")) g_no_timings = (int)a;
         else if (!strcmp(cmd, "off_in_wait")) g_off_in_wait = (int)a;
         else if (!strcmp(cmd, "setwin")) {
             assert(a <= 256);
