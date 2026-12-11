@@ -60,8 +60,7 @@
 typedef struct {
     uint64_t last_id;
     uint32_t n, incomplete, missed, dropped;   // n: complete frames reported (kept or dropped), the others as named
-    uint32_t in_to_gpu[REPORT_CAP], sim[REPORT_CAP];   // the kept frames' spans
-    int32_t gpu_wait[REPORT_CAP];   // signed: the GPU can start on a frame's work before the driver's own start stamp
+    uint32_t in_to_gpu[REPORT_CAP], sim[REPORT_CAP], gpu_start[REPORT_CAP];   // the kept frames' spans
 } ReflexAcc;
 
 static int report_cmp(const void *a, const void *b) {
@@ -71,20 +70,17 @@ static int report_cmp(const void *a, const void *b) {
 static uint32_t span_us(uint64_t from, uint64_t to) {
     return to - from > UINT32_MAX ? UINT32_MAX : (uint32_t)(to - from);
 }
-static int32_t signed_span_us(uint64_t from, uint64_t to) {
-    int64_t d = (int64_t)(to - from);
-    return d > INT32_MAX ? INT32_MAX : d < INT32_MIN ? INT32_MIN : (int32_t)d;
-}
 
 // Adds one window of reports. Rules (cases R1-R7 of tests/vk_reflex_test.py, against a plain model):
 // - taken in presentID order, whatever order the driver gave them;
 // - an id at or below last_id was counted by an earlier window (id 0, an empty entry, is below any last_id) and is
 //   skipped; an id above last_id + 1 means frames the driver no longer had: the gap is added to `missed`;
 // - last_id then moves to the id, also for an incomplete frame, so that it is not looked at again;
-// - incomplete: any of the six timestamps the spans need is 0 (the frame was not yet finished, or lacked a marker), or
-//   the input-to-GPU or simulation span would be negative; it counts in `incomplete` and in no average. The waiting
-//   span (GPU start minus driver start) may be negative: measured on 2026-12-11 the GPU starts on a frame's work up to
-//   0.5 ms before the driver's own start stamp for it, so it is averaged as it is, signed;
+// - incomplete: any of the five timestamps the spans read (input sample, simulation start and end, GPU start and end)
+//   is 0 (the frame was not yet finished, or lacked a marker), or a span would be negative; it counts in `incomplete`
+//   and in no average. driverStartTimeUs is not read: the game submits most of a frame's GPU work during its
+//   simulation, before the present that the driver's stamp belongs to, so GPU start minus driver start is often
+//   negative and says nothing;
 // - a complete frame beyond REPORT_CAP of the period counts in n and `dropped`, and is left out of the averages.
 static void reflex_acc_add(ReflexAcc *a, const VkLatencyTimingsFrameReportNV *r, uint32_t n) {
     VkLatencyTimingsFrameReportNV sorted[REPORT_WINDOW > 256 ? REPORT_WINDOW : 256];
@@ -96,9 +92,9 @@ static void reflex_acc_add(ReflexAcc *a, const VkLatencyTimingsFrameReportNV *r,
         if (f->presentID <= a->last_id) continue;
         if (f->presentID > a->last_id + 1) a->missed += (uint32_t)(f->presentID - a->last_id - 1);
         a->last_id = f->presentID;
-        int ok = f->inputSampleTimeUs && f->simStartTimeUs && f->simEndTimeUs && f->driverStartTimeUs &&
-                 f->gpuRenderStartTimeUs && f->gpuRenderEndTimeUs && f->gpuRenderEndTimeUs >= f->inputSampleTimeUs &&
-                 f->simEndTimeUs >= f->simStartTimeUs;
+        int ok = f->inputSampleTimeUs && f->simStartTimeUs && f->simEndTimeUs && f->gpuRenderStartTimeUs &&
+                 f->gpuRenderEndTimeUs && f->gpuRenderEndTimeUs >= f->inputSampleTimeUs &&
+                 f->simEndTimeUs >= f->simStartTimeUs && f->gpuRenderStartTimeUs >= f->inputSampleTimeUs;
         if (!ok) {
             a->incomplete++;
             continue;
@@ -110,7 +106,7 @@ static void reflex_acc_add(ReflexAcc *a, const VkLatencyTimingsFrameReportNV *r,
         }
         a->in_to_gpu[k] = span_us(f->inputSampleTimeUs, f->gpuRenderEndTimeUs);
         a->sim[k] = span_us(f->simStartTimeUs, f->simEndTimeUs);
-        a->gpu_wait[k] = signed_span_us(f->driverStartTimeUs, f->gpuRenderStartTimeUs);
+        a->gpu_start[k] = span_us(f->inputSampleTimeUs, f->gpuRenderStartTimeUs);
     }
 }
 
@@ -123,11 +119,7 @@ static double mean_ms(const uint32_t *v, uint32_t k) {
     for (uint32_t i = 0; i < k; i++) sum += v[i];
     return k ? (double)sum / (double)k / 1000.0 : 0.0;
 }
-static double mean_ms_signed(const int32_t *v, uint32_t k) {
-    int64_t sum = 0;
-    for (uint32_t i = 0; i < k; i++) sum += v[i];
-    return k ? (double)sum / (double)k / 1000.0 : 0.0;
-}
+
 
 // The line of the period (the exact form is in docs/dkb-framegen.md). mode: 0 off (the report alone), 1 on, 2 on with
 // Boost; the sleep counters are the period's. p95 is the value at index ceil(0.95 k) - 1 of the sorted kept frames.
@@ -140,10 +132,10 @@ static void reflex_acc_line(const ReflexAcc *a, int mode, double seconds, uint64
     double p95 = k ? sorted[(k * 95u + 99u) / 100u - 1u] / 1000.0 : 0.0;
     snprintf(out, cap,
              "vk: NVIDIA Reflex: %.1f s: %s, %u frames reported (%u incomplete, %u missed): input to GPU done %.1f ms "
-             "(p95 %.1f), simulation %.1f ms, waiting for the GPU %.1f ms; slept %.1f ms a frame, "
+             "(p95 %.1f), simulation %.1f ms, input to GPU start %.1f ms; slept %.1f ms a frame, "
              "%llu sleeps cut short",
              seconds, mode == 2 ? "on with Boost" : mode ? "on" : "off", a->n, a->incomplete, a->missed,
-             mean_ms(a->in_to_gpu, k), p95, mean_ms(a->sim, k), mean_ms_signed(a->gpu_wait, k),
+             mean_ms(a->in_to_gpu, k), p95, mean_ms(a->sim, k), mean_ms(a->gpu_start, k),
              sleeps ? (double)slept_ns / (double)sleeps / 1e6 : 0.0, (unsigned long long)cut_short);
 }
 

@@ -278,14 +278,14 @@ class Model:
             if r['id'] > self.last_id + 1:
                 self.missed += r['id'] - self.last_id - 1
             self.last_id = r['id']
-            ok = all(r[k] for k in FIELDS[1:]) and r['ge'] >= r['inp'] and r['se'] >= r['ss']
+            ok = (all(r[k] for k in ('inp', 'ss', 'se', 'gs', 'ge')) and r['ge'] >= r['inp'] and r['se'] >= r['ss'] and
+                  r['gs'] >= r['inp'])
             if not ok:
                 self.incomplete += 1
                 continue
             self.n += 1
             if len(self.spans) < CAP:
-                # the last span (waiting for the GPU) may be negative
-                self.spans.append((r['ge'] - r['inp'], r['se'] - r['ss'], r['gs'] - r['ds']))
+                self.spans.append((r['ge'] - r['inp'], r['se'] - r['ss'], r['gs'] - r['inp']))
             else:
                 self.dropped += 1
 
@@ -298,7 +298,7 @@ class Model:
         return (f'vk: NVIDIA Reflex: {secs:.1f} s: {("off", "on", "on with Boost")[mode]}, {self.n} frames reported '
                 f'({self.incomplete} incomplete, {self.missed} missed): input to GPU done '
                 f'{mean([s[0] for s in self.spans]):.1f} ms (p95 {p95:.1f}), simulation '
-                f'{mean([s[1] for s in self.spans]):.1f} ms, waiting for the GPU '
+                f'{mean([s[1] for s in self.spans]):.1f} ms, input to GPU start '
                 f'{mean([s[2] for s in self.spans]):.1f} ms; '
                 f'slept {(slept_ns / sleeps / 1e6 if sleeps else 0.0):.1f} ms a frame, {cut} sleeps cut short')
 
@@ -340,9 +340,16 @@ def case_report(h):
     assert m.incomplete == 1
     got, m = one('R5 5000 frames in one period', [ids(i, min(i + 63, 5000)) for i in range(1, 5001, 64)])
     assert m.n == 5000 and m.dropped == 5000 - CAP, (m.n, m.dropped)
-    _, m = one('R4c a frame the GPU started before the driver stamped it is complete, with a negative wait',
-               [ids(1, 5), [rep(6, gs=1_000_100, ds=1_000_900, ge=1_900_000)], ids(7, 9)])
-    assert m.incomplete == 0 and m.n == 9
+    # R4c: the driver's own start stamp is not read: a frame whose GPU start is before it (as it is when the game
+    # submits during its simulation), or whose stamp is 0, is complete and gives the same line as the plain frame.
+    plain, _ = one('R4c plain frame', [ids(1, 9)])
+    early, _ = one('R4c GPU start before the driver start', [ids(1, 5), [rep(6, ds=rep(6)['gs'] + 900)], ids(7, 9)])
+    nostamp, _ = one('R4c no driver start', [ids(1, 5), [rep(6, ds=0)], ids(7, 9)])
+    check('R4c the driver start changes nothing', early, plain)
+    check('R4c a missing driver start changes nothing', nostamp, plain)
+    _, m = one('R4d a frame with the GPU start before the input sample is incomplete',
+               [ids(1, 5), [rep(6, gs=rep(6)['inp'] - 1)], ids(7, 9)])
+    assert m.incomplete == 1
     _, m = one('R6 frames the driver no longer had are counted missed', [ids(1, 30), ids(71, 100)])
     assert m.missed == 40
     # R7: 2000 random windows, overlapping, unordered, 3% zeros, in chunks that each get their own line.
