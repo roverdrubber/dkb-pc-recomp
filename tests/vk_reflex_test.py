@@ -241,6 +241,155 @@ def case_submit(h):
     run('S8 10000 random (frame, flow) pairs against a plain model', events, want)
 
 
+CAP = 4096
+
+
+def rep(i, **zero):
+    """A complete frame report for present id i (microseconds); keyword zero=0 clears one field."""
+    inp = 1_000_000 + i * 16_000 + (i * 7919) % 1000
+    ss = inp + 10 + i % 5
+    se = ss + 1_000 + (i % 7) * 100
+    ds = se + 200 + (i % 3) * 10
+    gs = ds + 500 + (i % 11) * 50
+    ge = gs + 4_000 + (i % 13) * 100
+    f = dict(id=i, inp=inp, ss=ss, se=se, ds=ds, gs=gs, ge=ge)
+    f.update(zero)
+    return f
+
+
+FIELDS = ('id', 'inp', 'ss', 'se', 'ds', 'gs', 'ge')
+
+
+def window_lines(cmd, win):
+    return [f'{cmd} {len(win)}'] + [' '.join(str(r[k]) for k in FIELDS) for r in win]
+
+
+class Model:
+    """The plainly correct accumulator: a list of kept spans, one report at a time."""
+
+    def __init__(self, last_id=0):
+        self.last_id, self.n, self.incomplete, self.missed, self.dropped = last_id, 0, 0, 0, 0
+        self.spans = []
+
+    def add(self, win):
+        for r in sorted(win, key=lambda r: r['id']):
+            if r['id'] <= self.last_id:
+                continue
+            if r['id'] > self.last_id + 1:
+                self.missed += r['id'] - self.last_id - 1
+            self.last_id = r['id']
+            ok = all(r[k] for k in FIELDS[1:]) and r['ge'] >= r['inp'] and r['se'] >= r['ss'] and r['gs'] >= r['ds']
+            if not ok:
+                self.incomplete += 1
+                continue
+            self.n += 1
+            if len(self.spans) < CAP:
+                self.spans.append((r['ge'] - r['inp'], r['se'] - r['ss'], r['gs'] - r['ds']))
+            else:
+                self.dropped += 1
+
+    def line(self, mode, secs, sleeps, slept_ns, cut):
+        def mean(xs):
+            return sum(xs) / len(xs) / 1000.0 if xs else 0.0
+
+        xs = sorted(s[0] for s in self.spans)
+        p95 = xs[-(-len(xs) * 95 // 100) - 1] / 1000.0 if xs else 0.0
+        return (f'vk: NVIDIA Reflex: {secs:.1f} s: {("off", "on", "on with Boost")[mode]}, {self.n} frames reported '
+                f'({self.incomplete} incomplete, {self.missed} missed): input to GPU done '
+                f'{mean([s[0] for s in self.spans]):.1f} ms (p95 {p95:.1f}), simulation '
+                f'{mean([s[1] for s in self.spans]):.1f} ms, waiting for the GPU '
+                f'{mean([s[2] for s in self.spans]):.1f} ms; '
+                f'slept {(slept_ns / sleeps / 1e6 if sleeps else 0.0):.1f} ms a frame, {cut} sleeps cut short')
+
+    def stats(self):
+        return f'acc n={self.n} incomplete={self.incomplete} missed={self.missed} dropped={self.dropped} ' \
+               f'last_id={self.last_id}'
+
+
+def acc_run(h, windows, mode=1, secs=5.0, sleeps=3, slept_ns=7_500_000, cut=1):
+    """Feeds the windows to the harness's accumulator and returns (its line and counters, the model's)."""
+    script = ['acc_reset']
+    m = Model()
+    for w in windows:
+        script += window_lines('accwin', w)
+        m.add(w)
+    script.append(f'accline {mode} {secs} {sleeps} {slept_ns} {cut}')
+    got = h.run(script)
+    return got, ['line ' + m.line(mode, secs, sleeps, slept_ns, cut), m.stats()], m
+
+
+def case_report(h):
+    """R: the latency report."""
+    def one(name, windows, **kw):
+        got, want, m = acc_run(h, windows, **kw)
+        check(name, got, want)
+        return got, m
+
+    ids = lambda a, b: [rep(i) for i in range(a, b + 1)]
+    _, m = one('R1 overlapping windows count each frame once', [ids(1, 30), ids(1, 60)])
+    assert m.n == 60 and m.incomplete == 0 and m.missed == 0
+    a, _ = one('R2 in order', [ids(1, 30), ids(31, 60)])
+    b, _ = one('R2 reversed', [ids(1, 30), list(reversed(ids(31, 60)))])
+    check('R2 order does not matter', b, a)
+    _, m = one('R3 a frame with no GPU end is incomplete', [ids(1, 44), [rep(45, ge=0)], ids(46, 60)])
+    assert m.incomplete == 1 and m.n == 59
+    _, m = one('R4 a frame with no input sample is incomplete', [ids(1, 30), [rep(31, inp=0)]])
+    assert m.incomplete == 1
+    _, m = one('R4b a frame with a span below zero is incomplete', [ids(1, 5), [rep(6, ge=1)]])
+    assert m.incomplete == 1
+    got, m = one('R5 5000 frames in one period', [ids(i, min(i + 63, 5000)) for i in range(1, 5001, 64)])
+    assert m.n == 5000 and m.dropped == 5000 - CAP, (m.n, m.dropped)
+    _, m = one('R6 frames the driver no longer had are counted missed', [ids(1, 30), ids(71, 100)])
+    assert m.missed == 40
+    # R7: 2000 random windows, overlapping, unordered, 3% zeros, in chunks that each get their own line.
+    rng = random.Random(SEED)
+    script, want, nxt = [], [], 1
+    for _ in range(100):
+        m, wins = Model(), []
+        script.append('acc_reset')
+        for _ in range(20):
+            lo = max(1, nxt - rng.randrange(0, 40))
+            hi = lo + rng.randrange(1, 64)
+            nxt = max(nxt, hi) + rng.choice((0, 0, 0, 1, 5))
+            win = []
+            for i in range(lo, hi + 1):
+                z = {k: 0 for k in FIELDS[1:] if rng.random() < 0.03 / 3}   # about 3% of the frames have a zero
+                win.append(rep(i, **z))
+            rng.shuffle(win)
+            script += window_lines('accwin', win)
+            m.add(win)
+        mode, secs = rng.randrange(3), rng.choice((5.0, 5.04, 5.06, 7.5))
+        sl, sn, cut = rng.randrange(0, 100), rng.randrange(0, 10**9), rng.randrange(0, 5)
+        script.append(f'accline {mode} {secs} {sl} {sn} {cut}')
+        want += ['line ' + m.line(mode, secs, sl, sn, cut), m.stats()]
+    check('R7 2000 random windows against the plain model', h.run(script), want)
+
+    # R8: report on, Reflex on, then Reflex off (report still on), then both off, inside one period: one line naming
+    # the mode of the last query, the sleeps counted, none after both are off.
+    first = ids(1, 30)
+    script = ['report 1', 'reflex 1', 'gen 1', 'waitns 1999000'] + window_lines('setwin', first) + ['input'] * 30
+    script += ['advance 2000000000', 'reflex 0'] + ['input'] * 10 + ['advance 1000000000', 'report 0'] + ['input'] * 5
+    m = Model()
+    m.add(first)
+    got = [x for x in h.run(script) if x.startswith('report ')]
+    check('R8 mode change and both off inside one period', got, ['report ' + m.line(1, 2.0, 30, 60_000_000, 0)])
+    # R8b: Reflex on and both turned off at once: the line comes from the markers stopping, once.
+    script = ['report 0', 'reflex 1', 'gen 1', 'waitns 1999000'] + window_lines('setwin', first) + ['input'] * 30
+    script += ['advance 2000000000', 'reflex 0'] + ['input'] * 5
+    got = [x for x in h.run(script) if x.startswith('report ')]
+    check('R8b Reflex off ends its period once', got, ['report ' + m.line(1, 2.0, 30, 60_000_000, 0)])
+    # R9: report only: the mode word is off, the sleep is never called, the mode is told off once per generation.
+    second = ids(31, 60)
+    script = ['report 1', 'reflex 0', 'gen 1', 'waitns 1999000'] + window_lines('setwin', first) + ['input'] * 30
+    script += ['gen 2', 'advance 6000000000'] + window_lines('setwin', second) + ['input'] * 30
+    m = Model()
+    m.add(first)
+    m.add(second)
+    got = [x for x in h.run(script) if x.startswith(('report ', 'sleep', 'setmode'))]
+    want = [setmode(0, gen=1), setmode(0, gen=2), 'report ' + m.line(0, 6.0, 0, 0, 0)]
+    check('R9 report only: off, no sleep, mode told once per generation', got, want)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cc', required=True)
@@ -261,7 +410,7 @@ def main():
         subprocess.run(cmd, check=True, timeout=120)
         print(f'--- {opt}')
         h = Harness(exe)
-        for fn in (case_present, case_default, case_antilag, case_wait, case_submit):
+        for fn in (case_present, case_default, case_antilag, case_wait, case_submit, case_report):
             fn(h)
     if failures:
         print(f'{len(failures)} case(s) failed: ' + ', '.join(sorted(set(failures))))

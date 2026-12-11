@@ -33,7 +33,13 @@
 // Reflex's in the high 32, and vk_latency_present hands each its own half. Assumption: neither index reaches 2^32
 // (138 days at 360 fps); tests/vk_reflex_test.py cases A1 and A3 check the packing.
 //
+// The report: while markers flow, every REPORT_QUERY_FRAMES game frames vkGetLatencyTimingsNV is read on the game's
+// thread (the driver keeps its last 64 frames, so the windows overlap), each frame is counted once, and every
+// REPORT_PERIOD_NS a line says what the driver measured: the latency with Reflex off, on or with Boost.
+//
 // Locks: the swapchain belongs to the present lock (vk_present_lock, recursive), which is always taken before rm.
+#include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include "cfg.h"
@@ -44,12 +50,97 @@
 #ifdef VK_NV_low_latency2
 
 #define SLEEP_MAX_NS 50000000ull   // a sleep the driver never ends (a swapchain gone meanwhile) gives up after 50 ms
+#define REPORT_QUERY_FRAMES 30     // the driver keeps 64 frames (probe, 2026-12-11): a query every 30 frames overlaps
+#define REPORT_WINDOW 64           // the most reports read in one query
+#define REPORT_PERIOD_NS 5000000000ull
+#define REPORT_CAP 4096            // spans kept per period; more are counted as dropped
+
+// What one period of reports adds up to (microseconds). last_id outlives the period: it is the highest present id
+// taken so far, so that overlapping queries count each frame once.
+typedef struct {
+    uint64_t last_id;
+    uint32_t n, incomplete, missed, dropped;   // n: complete frames reported (kept or dropped), the others as named
+    uint32_t in_to_gpu[REPORT_CAP], sim[REPORT_CAP], gpu_wait[REPORT_CAP];   // the kept frames' spans
+} ReflexAcc;
+
+static int report_cmp(const void *a, const void *b) {
+    const VkLatencyTimingsFrameReportNV *x = a, *y = b;
+    return x->presentID < y->presentID ? -1 : x->presentID > y->presentID;
+}
+static uint32_t span_us(uint64_t from, uint64_t to) {
+    return to - from > UINT32_MAX ? UINT32_MAX : (uint32_t)(to - from);
+}
+
+// Adds one window of reports. Rules (cases R1-R7 of tests/vk_reflex_test.py, against a plain model):
+// - taken in presentID order, whatever order the driver gave them;
+// - an id at or below last_id was counted by an earlier window (id 0, an empty entry, is below any last_id) and is
+//   skipped; an id above last_id + 1 means frames the driver no longer had: the gap is added to `missed`;
+// - last_id then moves to the id, also for an incomplete frame, so that it is not looked at again;
+// - incomplete: any of the six timestamps the spans need is 0 (the frame was not yet finished, or lacked a marker), or
+//   a span would be negative; it counts in `incomplete` and in no average;
+// - a complete frame beyond REPORT_CAP of the period counts in n and `dropped`, and is left out of the averages.
+static void reflex_acc_add(ReflexAcc *a, const VkLatencyTimingsFrameReportNV *r, uint32_t n) {
+    VkLatencyTimingsFrameReportNV sorted[REPORT_WINDOW > 256 ? REPORT_WINDOW : 256];
+    if (n > sizeof sorted / sizeof *sorted) n = sizeof sorted / sizeof *sorted;
+    memcpy(sorted, r, sizeof *r * n);
+    qsort(sorted, n, sizeof *sorted, report_cmp);
+    for (uint32_t i = 0; i < n; i++) {
+        const VkLatencyTimingsFrameReportNV *f = &sorted[i];
+        if (f->presentID <= a->last_id) continue;
+        if (f->presentID > a->last_id + 1) a->missed += (uint32_t)(f->presentID - a->last_id - 1);
+        a->last_id = f->presentID;
+        int ok = f->inputSampleTimeUs && f->simStartTimeUs && f->simEndTimeUs && f->driverStartTimeUs &&
+                 f->gpuRenderStartTimeUs && f->gpuRenderEndTimeUs && f->gpuRenderEndTimeUs >= f->inputSampleTimeUs &&
+                 f->simEndTimeUs >= f->simStartTimeUs && f->gpuRenderStartTimeUs >= f->driverStartTimeUs;
+        if (!ok) {
+            a->incomplete++;
+            continue;
+        }
+        uint32_t k = a->n++ - a->dropped;   // the kept frames so far
+        if (k >= REPORT_CAP) {
+            a->dropped++;
+            continue;
+        }
+        a->in_to_gpu[k] = span_us(f->inputSampleTimeUs, f->gpuRenderEndTimeUs);
+        a->sim[k] = span_us(f->simStartTimeUs, f->simEndTimeUs);
+        a->gpu_wait[k] = span_us(f->driverStartTimeUs, f->gpuRenderStartTimeUs);
+    }
+}
+
+static int u32_cmp(const void *a, const void *b) {
+    uint32_t x = *(const uint32_t *)a, y = *(const uint32_t *)b;
+    return x < y ? -1 : x > y;
+}
+static double mean_ms(const uint32_t *v, uint32_t k) {
+    uint64_t sum = 0;
+    for (uint32_t i = 0; i < k; i++) sum += v[i];
+    return k ? (double)sum / (double)k / 1000.0 : 0.0;
+}
+
+// The line of the period (the exact form is in docs/dkb-framegen.md). mode: 0 off (the report alone), 1 on, 2 on with
+// Boost; the sleep counters are the period's. p95 is the value at index ceil(0.95 k) - 1 of the sorted kept frames.
+static void reflex_acc_line(const ReflexAcc *a, int mode, double seconds, uint64_t sleeps, uint64_t slept_ns,
+                            uint64_t cut_short, char *out, size_t cap) {
+    uint32_t k = a->n - a->dropped;
+    static uint32_t sorted[REPORT_CAP];   // used under rm only (the test is single-threaded)
+    memcpy(sorted, a->in_to_gpu, sizeof *sorted * k);
+    qsort(sorted, k, sizeof *sorted, u32_cmp);
+    double p95 = k ? sorted[(k * 95u + 99u) / 100u - 1u] / 1000.0 : 0.0;
+    snprintf(out, cap,
+             "vk: NVIDIA Reflex: %.1f s: %s, %u frames reported (%u incomplete, %u missed): input to GPU done %.1f ms "
+             "(p95 %.1f), simulation %.1f ms, waiting for the GPU %.1f ms; slept %.1f ms a frame, "
+             "%llu sleeps cut short",
+             seconds, mode == 2 ? "on with Boost" : mode ? "on" : "off", a->n, a->incomplete, a->missed,
+             mean_ms(a->in_to_gpu, k), p95, mean_ms(a->sim, k), mean_ms(a->gpu_wait, k),
+             sleeps ? (double)slept_ns / (double)sleeps / 1e6 : 0.0, (unsigned long long)cut_short);
+}
 
 static struct {
     int tried, ready;
     PFN_vkSetLatencySleepModeNV sleep_mode;
     PFN_vkLatencySleepNV sleep;
     PFN_vkSetLatencyMarkerNV marker;
+    PFN_vkGetLatencyTimingsNV timings;   // NULL when the driver lacks it: no report
     VkSemaphore sem;        // timeline semaphore the driver signals when the next frame should start
     uint64_t sem_value;
     int waiting;            // threads in the sleep's wait: the release leaves the semaphore to them
@@ -63,7 +154,11 @@ static struct {
                             // get no markers (their earlier markers went to the driver's earlier run)
     uint64_t last_present;  // the last frame number whose present stage was marked: they must grow
     uint64_t started;       // the frame whose PRESENT_START was given and whose PRESENT_END is due, 0 none
-    uint64_t sleeps, slept_ns, timeouts, presents;
+    uint64_t sleeps, slept_ns, timeouts, presents;   // sleeps, slept_ns, timeouts: this report period's
+    ReflexAcc acc;          // this period's reports
+    uint64_t period_ns;     // kern_now_ns() when the period opened (its first query), 0 no period open
+    int period_mode;        // the mode of the last query: the line names it
+    uint32_t query_frames;  // game frames since the last query
 } R;
 // Bumped by every vk_reflex_release (under rm): a thread that left the sleep's wait with another epoch than it entered
 // with finds its device and state gone, and does nothing more.
@@ -85,6 +180,7 @@ static int ready(void) {
     R.sleep_mode = (PFN_vkSetLatencySleepModeNV)vkGetDeviceProcAddr(c->device, "vkSetLatencySleepModeNV");
     R.sleep = (PFN_vkLatencySleepNV)vkGetDeviceProcAddr(c->device, "vkLatencySleepNV");
     R.marker = (PFN_vkSetLatencyMarkerNV)vkGetDeviceProcAddr(c->device, "vkSetLatencyMarkerNV");
+    R.timings = (PFN_vkGetLatencyTimingsNV)vkGetDeviceProcAddr(c->device, "vkGetLatencyTimingsNV");
     VkSemaphoreTypeCreateInfo ti = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_TYPE_CREATE_INFO,
                                     .semaphoreType = VK_SEMAPHORE_TYPE_TIMELINE, .initialValue = 0};
     VkSemaphoreCreateInfo si = {.sType = VK_STRUCTURE_TYPE_SEMAPHORE_CREATE_INFO, .pNext = &ti};
@@ -111,6 +207,45 @@ static void give_mode(VkSwapchainKHR sc, int m, uint64_t gen) {
     if (m) R.ever_on = 1;
 }
 
+// With rm held: the open period's line, then the period's counters start from nothing (the highest id counted stays).
+static void report_close(void) {
+    if (!R.period_ns) return;
+    char line[640];
+    double secs = (double)(kern_now_ns() - R.period_ns) / 1e9;
+    reflex_acc_line(&R.acc, R.period_mode, secs, R.sleeps, R.slept_ns, R.timeouts, line, sizeof line);
+    rt_log("%s", line);
+    if (R.acc.dropped)
+        rt_log("vk: NVIDIA Reflex: %u of the period's frames were left out of the averages (the period keeps %d)",
+               R.acc.dropped, REPORT_CAP);
+    uint64_t last = R.acc.last_id;
+    memset(&R.acc, 0, sizeof R.acc);
+    R.acc.last_id = last;
+    R.sleeps = R.slept_ns = R.timeouts = 0;
+    R.period_ns = 0;
+}
+
+// With the present lock and rm held, markers flowing on swapchain sc: every REPORT_QUERY_FRAMES frames the driver's
+// last frames go into the period, and a period older than REPORT_PERIOD_NS is closed.
+static void report_tick(VkSwapchainKHR sc) {
+    if (!R.timings || ++R.query_frames < REPORT_QUERY_FRAMES) return;
+    R.query_frames = 0;
+    VkLatencyTimingsFrameReportNV rep[REPORT_WINDOW];
+    VkGetLatencyMarkerInfoNV gi = {.sType = VK_STRUCTURE_TYPE_GET_LATENCY_MARKER_INFO_NV};
+    R.timings(vk_ctx()->device, sc, &gi);
+    uint32_t n = gi.timingCount < REPORT_WINDOW ? gi.timingCount : REPORT_WINDOW;
+    uint64_t now = kern_now_ns();
+    if (!R.period_ns) R.period_ns = now;
+    R.period_mode = wanted();
+    if (n) {
+        for (uint32_t i = 0; i < n; i++) rep[i] = (VkLatencyTimingsFrameReportNV){
+            .sType = VK_STRUCTURE_TYPE_LATENCY_TIMINGS_FRAME_REPORT_NV};
+        gi.timingCount = n, gi.pTimings = rep;
+        R.timings(vk_ctx()->device, sc, &gi);
+        reflex_acc_add(&R.acc, rep, gi.timingCount < n ? gi.timingCount : n);
+    }
+    if (now - R.period_ns >= REPORT_PERIOD_NS) report_close();
+}
+
 // With the present lock and rm held, and neither Reflex nor the report wanted: the one thing allowed while off. When a
 // nonzero mode was given before, the swapchain is told off once for the setting change and once for each new
 // swapchain generation (a new swapchain starts in the driver's default, which is off, but the driver's state for the
@@ -118,6 +253,7 @@ static void give_mode(VkSwapchainKHR sc, int m, uint64_t gen) {
 // nothing more. Case D2 of tests/vk_reflex_test.py.
 static void off(void) {
     R.flow = 0;
+    report_close();   // markers stopped: the open period's line, once, and nothing after it
     if (!R.ever_on || !R.ready) return;
     uint64_t gen = 0;
     VkSwapchainKHR sc = vk_present_latency_swapchain(&gen);
@@ -147,7 +283,12 @@ static VkSwapchainKHR on_locked(void) {
     int m = wanted();
     if (!R.flow || m != R.mode || gen != R.applied_gen) {
         int started = !R.flow || m != R.mode;
-        if (started) R.since = R.frame;
+        if (started) {
+            report_close();   // a period names one mode: the old one's ends here
+            R.since = R.frame;
+            R.acc.last_id = R.frame;   // the frames before this belong to the earlier run
+            R.query_frames = 0;
+        }
         give_mode(sc, m, gen);
         if (started) rt_log("vk: NVIDIA Reflex: %s", m == 2 ? "on, with Boost" : m ? "on" : "off (report only)");
         R.flow = 1;
@@ -177,7 +318,11 @@ void vk_reflex_input(void) {
     plat_mutex_lock(&rm);
     // Neither wanted and Reflex never on: nothing to give, and nothing is resolved (case D1).
     int idle = !flowing() && !R.ever_on;
-    if (idle) R.flow = 0, __atomic_store_n(&flow_flag, 0, __ATOMIC_RELAXED);
+    if (idle) {
+        R.flow = 0;
+        report_close();   // the report alone was on and is off: its open period ends
+        __atomic_store_n(&flow_flag, 0, __ATOMIC_RELAXED);
+    }
     plat_mutex_unlock(&rm);
     if (idle) return;
 
@@ -194,6 +339,7 @@ void vk_reflex_input(void) {
             mark(sc, R.frame, VK_LATENCY_MARKER_RENDERSUBMIT_START_NV);
         }
         frame = ++R.frame;
+        report_tick(sc);
         // The sleep only with Reflex on: the report alone marks the frames and leaves the pacing to the game.
         VkLatencySleepInfoNV si = {.sType = VK_STRUCTURE_TYPE_LATENCY_SLEEP_INFO_NV, .signalSemaphore = R.sem,
                                    .value = R.sem_value + 1};
